@@ -55,6 +55,8 @@
   - [Provider Priority](#provider-priority)
   - [Policy Overlay](#policy-overlay)
   - [Policy Capabilities](#policy-capabilities)
+  - [Policy Encoding](#policy-encoding)
+    - [Decoding](#decoding)
   - [OpAMP Provider](#opamp-provider)
     - [Capability Negotiation](#capability-negotiation)
     - [Policy Delivery](#policy-delivery)
@@ -1186,6 +1188,53 @@ a policy that uses a feature the consumer did not advertise. A consumer MUST
 still validate every policy it receives, because capabilities are advisory, and
 the HTTP and File providers carry none.
 
+### Policy Encoding
+
+Every provider carries a `PolicySet` in one of these encodings:
+
+| Encoding        | Media type               | Description                                                       |
+| --------------- | ------------------------ | ----------------------------------------------------------------- |
+| Binary Protobuf | `application/x-protobuf` | The binary Protobuf serialization of a `PolicySet`.               |
+| Protobuf JSON   | `application/json`       | The canonical Protobuf JSON mapping of a `PolicySet`.             |
+| YAML            | None. File only.         | The [YAML representation](#yaml-representation) of a `PolicySet`. |
+
+The JSON encoding is the
+[canonical Protobuf JSON mapping](https://protobuf.dev/programming-guides/json/),
+the same mapping the [YAML representation](#yaml-representation) uses, so one
+JSON document is valid for every provider. A consumer MUST accept enum values as
+their names and field names in either their original or their lowerCamelCase
+form. This is not the
+[OTLP JSON encoding](../../docs/specification.md#json-protobuf-encoding): a
+consumer MUST NOT ignore an unknown field, an unknown enum value, or an unknown
+`oneof` variant inside a policy, which instead makes the policy invalid as a
+[compilation error](#compilation-errors).
+
+#### Decoding
+
+A consumer decodes a delivery in two levels, with the same rules for every
+provider and every encoding.
+
+**The container.** The container is the `PolicySet` message itself. The
+container fails to decode when the bytes are not well-formed in the stated
+encoding, when the top-level JSON or YAML value is not an object, when its
+`policies` field is not a list, or when the `PolicySet` carries an unknown
+field. A container failure is a failure of the whole delivery. The consumer MUST
+keep the previous snapshot of that provider, as for an unavailable provider.
+
+**Each policy.** A consumer MUST decode each element of `PolicySet.policies`
+independently, so that one malformed policy does not discard the delivery. For
+binary Protobuf, each element is one length-delimited `policies` field. When an
+element fails to decode:
+
+- When the consumer can read the element's `id`, it MUST treat the element as an
+  invalid policy with that `id`. The policy is inert and takes part in the
+  [policy overlay](#policy-overlay).
+- Otherwise, the consumer MUST skip the element as a
+  [parse error](#parse-errors).
+
+Either way, the consumer MUST decode and apply every other policy in the
+delivery.
+
 ### OpAMP Provider
 
 An
@@ -1204,10 +1253,16 @@ An OpAMP client that accepts policies:
 - MUST include every [capability identifier](#policy-capabilities) it supports
   in `AgentToServer.custom_capabilities.capabilities`.
 
-A server that supplies policies MUST include
-`io.opentelemetry.policies/v1development` in
-`ServerToAgent.custom_capabilities.capabilities`. A server MUST NOT send
-policies to a client that did not advertise the base identifier.
+A server that supplies policies:
+
+- MUST set the `OffersRemoteConfig` bit in `ServerToAgent.capabilities`.
+- MUST set the `AcceptsEffectiveConfig` bit when it reads the effective policy
+  set from `AgentToServer.effective_config`.
+- MUST include `io.opentelemetry.policies/v1development` in
+  `ServerToAgent.custom_capabilities.capabilities`.
+
+A server A server MUST NOT send policies to a client that did not advertise the
+base identifier.
 
 The
 [OpAMP custom capabilities](https://github.com/open-telemetry/opamp-spec/blob/main/specification.md#customcapabilities)
@@ -1221,20 +1276,20 @@ client's policy support without another message.
 The server places the policy set in the
 [`AgentConfigMap`](https://github.com/open-telemetry/opamp-spec/blob/main/specification.md#configuration-objects)
 of `ServerToAgent.remote_config.config` under the reserved key
-**`io.opentelemetry.policies`**:
+**`io.opentelemetry.policies/v1development`**:
 
-| `AgentConfigObject` field | Value                                                                                  |
-| ------------------------- | -------------------------------------------------------------------------------------- |
-| `body`                    | A `PolicySet` encoded as `content_type` states.                                        |
-| `content_type`            | `application/x-protobuf` for binary Protobuf, or `application/json` for Protobuf JSON. |
-| `role`                    | Not used by this specification.                                                        |
+| `AgentConfigObject` field | Value                                                                         |
+| ------------------------- | ----------------------------------------------------------------------------- |
+| `body`                    | A `PolicySet` in the [encoding](#policy-encoding) that `content_type` states. |
+| `content_type`            | `application/x-protobuf` or `application/json`.                               |
+| `role`                    | Not used by this specification.                                               |
 
 ```
 ServerToAgent {
   remote_config: AgentRemoteConfig {
     config: AgentConfigMap {
       config_map: {
-        "io.opentelemetry.policies": AgentConfigObject {
+        "io.opentelemetry.policies/v1development": AgentConfigObject {
           body: <PolicySet>
           content_type: "application/x-protobuf"
         }
@@ -1247,23 +1302,33 @@ ServerToAgent {
 ```
 
 A client MUST support `application/x-protobuf` and SHOULD support
-`application/json`. The JSON encoding follows the
-[OTLP JSON Protobuf encoding](../../docs/specification.md#json-protobuf-encoding)
-rules. A server MUST set `content_type`.
+`application/json`. A server MUST set `content_type`.
 
-`AgentRemoteConfig` always carries the complete configuration map, so:
+The key carries the same version as the base capability identifier, so a client
+can tell which schema the `body` holds while a client and a server migrate
+between versions. A server MUST use only a key whose version the client
+advertised, and MUST NOT send more than one policy key to a client.
 
-- When `ServerToAgent.remote_config` is absent, the OpAMP snapshot is unchanged.
-- When `ServerToAgent.remote_config` is present and the map contains the key,
-  the client MUST replace its OpAMP snapshot with the decoded `PolicySet`.
-- When `ServerToAgent.remote_config` is present and the map does not contain the
-  key, the client MUST replace its OpAMP snapshot with an empty set.
+`AgentRemoteConfig.config` always carries the complete configuration map, but a
+server omits it when the configuration is unchanged, even when it still sets
+`remote_config` and `config_hash`. The client therefore acts on
+`ServerToAgent.remote_config.config`, not on `remote_config`:
 
-A client MUST NOT merge the `io.opentelemetry.policies` object with any other
-key in the map, or with a local configuration file of the Agent. The Agent may
-merge its own configuration keys in any Agent type-specific way, but the policy
-set reaches the policy engine unchanged and joins other providers only through
-the [policy overlay](#policy-overlay).
+- When `remote_config` or `remote_config.config` is absent, the OpAMP snapshot
+  is unchanged.
+- When `remote_config.config` is present and the map contains the key, the
+  client MUST replace its OpAMP snapshot with the decoded `PolicySet`.
+- When `remote_config.config` is present and the map does not contain the key,
+  the client MUST replace its OpAMP snapshot with an empty set.
+
+A client MAY skip decoding when `config_hash` equals the hash of the
+configuration it last applied.
+
+A client MUST NOT merge the `io.opentelemetry.policies/v1development` object
+with any other key in the map, or with a local configuration file of the Agent.
+The Agent may merge its own configuration keys in any Agent type-specific way,
+but the policy set reaches the policy engine unchanged and joins other providers
+only through the [policy overlay](#policy-overlay).
 
 > [!NOTE] In the future, a PolicySet could be modified to have its own hash of
 > the policies within it. The OpAMP message could then be modified to instead be
@@ -1277,18 +1342,19 @@ The client reports
 for the whole remote configuration:
 
 - `APPLIED` when the client decoded the policy set and swapped in the new
-  effective set, **even when individual policies are invalid**. An invalid
-  policy is inert by design, so it does not fail the configuration.
-- `FAILED` when the body cannot be decoded as a `PolicySet`, or its
+  effective set, **even when individual policies fail to decode or are
+  invalid**. An invalid policy is inert by design, so it does not fail the
+  configuration.
+- `FAILED` when the [container](#decoding) fails to decode, or its
   `content_type` is not supported. `error_message` SHOULD explain why. The
   client keeps its previous OpAMP snapshot.
 
 When the client sets `ReportsEffectiveConfig`, it SHOULD report the effective
 policy set, after the [overlay](#policy-overlay) of every provider, under the
-`io.opentelemetry.policies` key of `AgentToServer.effective_config.config_map`.
-The OpAMP server can then see the policies that HTTP and File providers
-contribute. A client MAY omit policies from other providers when an operator
-configures it to do so.
+`io.opentelemetry.policies/v1development` key of
+`AgentToServer.effective_config.config_map`. The OpAMP server can then see the
+policies that HTTP and File providers contribute. A client MAY omit policies
+from other providers when an operator configures it to do so.
 
 Per-policy status reporting, such as the validation errors of one policy, is not
 defined by this document.
@@ -1313,7 +1379,7 @@ the Agent's other configuration:
 - MUST use its own `instance_uid`, distinct from any other OpAMP client in the
   same process.
 - MUST ignore every key of `remote_config.config` other than
-  `io.opentelemetry.policies`.
+  `io.opentelemetry.policies/v1development`.
 
 An OpAMP client that manages an Agent and also accepts policies, such as the
 OpAMP extension of a Collector, MUST NOT add `otel.policy.client`. Adding it
@@ -1339,8 +1405,9 @@ a CDN can act as a provider.
 
 The consumer sends an HTTP `GET` request to the configured URL.
 
-- The consumer MUST send an `Accept` header that lists the encodings it
-  supports: `application/x-protobuf`, `application/json`, or both.
+- The consumer MUST send an `Accept` header that lists the
+  [encodings](#policy-encoding) it supports: `application/x-protobuf`,
+  `application/json`, or both.
 - When the consumer holds a snapshot from this provider, it SHOULD send the
   `ETag` of that snapshot's response in an `If-None-Match` header.
 - The consumer MAY send `Accept-Encoding: gzip`.
@@ -1353,9 +1420,15 @@ The consumer sends an HTTP `GET` request to the configured URL.
 - `304 Not Modified`: the set is unchanged. The consumer MUST keep its HTTP
   snapshot.
 
-A consumer MUST support `application/x-protobuf` and SHOULD support
-`application/json`, with the same encoding rules as the
-[OTLP/HTTP](../../docs/specification.md#otlphttp) protocol.
+A consumer MUST support at least one of `application/x-protobuf` and
+`application/json`, and MAY support both, so a consumer that only handles JSON
+needs no binary Protobuf dependency. A server SHOULD serve both encodings. A
+response in an encoding that the consumer does not support is a failure.
+
+The HTTP provider is a plain HTTP resource, not an
+[OTLP/HTTP](../../docs/specification.md#otlphttp) endpoint. It uses `GET`, and
+the OTLP/HTTP rules for request bodies, response status bodies, and retries do
+not apply.
 
 The consumer sends the next request after its configured poll interval. A
 default poll interval of 60 seconds is RECOMMENDED. When a response carries a
@@ -1364,14 +1437,24 @@ MUST NOT poll more often than a minimum interval it enforces.
 
 #### Failures
 
-Any other response, and any connection error, leaves the HTTP snapshot
-unchanged. The consumer retries according to the
-[OTLP/HTTP retryable response codes](../../docs/specification.md#retryable-response-codes)
-and [throttling](../../docs/specification.md#otlphttp-throttling) rules,
-including `Retry-After`, with exponential backoff.
+Any other response, any connection error, and a response whose
+[container](#decoding) fails to decode is a failure. A failure leaves the HTTP
+snapshot unchanged.
 
-A body that cannot be decoded as a `PolicySet` is a failure of the whole
-delivery and leaves the HTTP snapshot unchanged.
+A consumer MUST NOT stop polling because of a failure, whatever the status code.
+A `404 Not Found` before a file is published, or a `401 Unauthorized` before a
+credential rotates, is as transient for a policy provider as a
+`503 Service Unavailable`. After a failure the consumer:
+
+- SHOULD retry with exponential backoff and jitter, starting from a short delay
+  such as 1 second, and MUST NOT wait longer than the poll interval between
+  attempts.
+- SHOULD wait at least as long as a `Retry-After` header states on a
+  `429 Too Many Requests` or `503 Service Unavailable` response.
+- SHOULD log the failure, and SHOULD NOT log a repeated identical failure on
+  every attempt.
+
+After the next success, the consumer returns to the poll interval.
 
 ### File Provider
 
@@ -1407,21 +1490,20 @@ policies:
       sampling: { percentage: 5.0 }
 ```
 
-For YAML and JSON, a consumer SHOULD decode each element of `policies`
-separately, so that one malformed policy is skipped as a
-[parse error](#parse-errors) and does not discard the file.
+The consumer decodes the file according to the [decoding](#decoding) rules, so
+one malformed policy does not discard the file.
 
 #### Loading and Reloading
 
-The consumer reads the file when it starts. When the file is missing or cannot
-be decoded at startup, the consumer MUST log an error and continue with an empty
-file snapshot.
+The consumer reads the file when it starts. When the file is missing, or its
+[container](#decoding) fails to decode at startup, the consumer MUST log an
+error and continue with an empty file snapshot.
 
 The consumer MAY watch the file and read it again when it changes. When a
-changed file cannot be read or decoded as a whole, the consumer MUST keep the
-previous file snapshot and SHOULD log an error. A consumer that watches a file
-SHOULD debounce change notifications, and a process that writes the file SHOULD
-replace it atomically, for example by renaming a temporary file.
+changed file cannot be read, or its container fails to decode, the consumer MUST
+keep the previous file snapshot and SHOULD log an error. A consumer that watches
+a file SHOULD debounce change notifications, and a process that writes the file
+SHOULD replace it atomically, for example by renaming a temporary file.
 
 ### Provider Configuration
 
