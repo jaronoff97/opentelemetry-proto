@@ -27,6 +27,7 @@
   * [Negation](#negation)
 - [Log Filter Policy](#log-filter-policy)
   * [Log Selectors](#log-selectors)
+- [Log Sampling Policy](#log-sampling-policy)
 - [Log Transform Policy](#log-transform-policy)
   * [Execution Order](#execution-order)
   * [Mutation Selectors](#mutation-selectors)
@@ -72,7 +73,7 @@
   * [An attribute path](#an-attribute-path)
   * [Metric granularity follows the matchers](#metric-granularity-follows-the-matchers)
   * [Scope fields are shared, resource schema URL is removed](#scope-fields-are-shared-resource-schema-url-is-removed)
-  * [Log sampling and rate limiting are deferred](#log-sampling-and-rate-limiting-are-deferred)
+  * [Log rate limiting and consistent sampling keys are deferred](#log-rate-limiting-and-consistent-sampling-keys-are-deferred)
   * [A transform inserts a typed value](#a-transform-inserts-a-typed-value)
   * [Immutable correlation IDs and compile-time transform target validation](#immutable-correlation-ids-and-compile-time-transform-target-validation)
   * [The transport is out of scope](#the-transport-is-out-of-scope)
@@ -102,11 +103,12 @@ policy is an independent unit. A policy MUST NOT reference another policy, and a
 policy MUST NOT depend on its position in a list. This independence lets a
 consumer evaluate a large policy set in parallel without coordination.
 
-This document defines four standard policy types:
+This document defines five standard policy types:
 
 | Policy               | Signal  | Effect                                 |
 | -------------------- | ------- | -------------------------------------- |
 | `LogFilterPolicy`    | Logs    | Keeps or drops a log record.           |
+| `LogSamplingPolicy`  | Logs    | Samples a log record by probability.   |
 | `LogTransformPolicy` | Logs    | Modifies a surviving log record.       |
 | `MetricFilterPolicy` | Metrics | Keeps or drops a metric or data point. |
 | `SpanSamplingPolicy` | Traces  | Samples a span by probability.         |
@@ -164,8 +166,8 @@ with AND: every matcher MUST report true before the policy applies.
 A filter policy (`LogFilterPolicy`, `MetricFilterPolicy`) MUST carry at least
 one matcher; a consumer MUST reject a filter policy with an empty `matches`
 list so that a filter policy cannot drop or keep every record by accident. On
-`LogTransformPolicy` and `SpanSamplingPolicy`, `matches` MAY be empty, in
-which case the policy matches every log record or span.
+`LogSamplingPolicy`, `LogTransformPolicy`, and `SpanSamplingPolicy`, `matches`
+MAY be empty, in which case the policy matches every log record or span.
 
 A matcher has three parts:
 
@@ -446,9 +448,82 @@ predicates (not just `exists`), so numeric comparisons such as `lt: 9` evaluate
 to `false` on log records with no severity set. To match records without a
 severity number, pair `exists` with `negate: true`.
 
+## Log Sampling Policy
+
+`LogSamplingPolicy` samples a log record that survives the filter stage by
+probability.
+
+```
+LogSamplingPolicy {
+  matches:  LogMatcher[]       // OPTIONAL; if empty, matches all log records
+  sampling: LogSamplingConfig  // REQUIRED
+}
+
+LogSamplingConfig {
+  percentage: double           // REQUIRED, finite value from 0 to 100
+}
+```
+
+A consumer compares a 56-bit unsigned integer randomness value R in `[0, 2^56)`
+against an integer rejection threshold T in `[0, 2^56]` using 64-bit unsigned
+integer arithmetic, and keeps the log record when `R >= T` (never floating-point
+comparison, where `double(2^56 - 1) == double(2^56)` would keep records at
+`percentage: 0`). The percentage sets the integer threshold:
+
+```
+T = 2^56 - round((percentage / 100) * 2^56)
+```
+
+clamped to `[0, 2^56]`, so `percentage: 0` yields `T = 2^56` (drops every
+matching log record) and `percentage: 100` yields `T = 0` (does not drop any
+matching log records, although they may be dropped by a different matching
+sampling policy). A `percentage` outside the range 0 to 100, or a non-finite
+value (`NaN`, `+Inf`, `-Inf`), is invalid.
+
+Within one consumer evaluation of a log record, a single randomness value R is
+compared once against the single most restrictive matching policy's threshold T:
+
+- When the log record carries a valid `trace_id` (16 bytes, not all zeroes), the
+  consumer MUST read R from the trailing 7 bytes of `trace_id`
+  (`trace_id[9..15]`) interpreted as an unsigned 56-bit big-endian integer
+  (matching the trailing 14 lowercase hexadecimal characters of the canonical
+  `trace_id`). This matches
+  [OpenTelemetry probability sampling](https://opentelemetry.io/docs/specs/otel/trace/tracestate-probability-sampling/),
+  so trace-correlated log records from the same trace are sampled consistently
+  with each other and with their trace, and multi-hop evaluation (for example,
+  SDK followed by Collector) is equalizing (`min(p1, p2)`).
+- When `trace_id` is absent or invalid (empty, all zeroes, or length other than
+  16 bytes), the consumer MUST draw a single fresh uniform 56-bit random integer
+  R in `[0, 2^56)` for that log record and compare it once against the most
+  restrictive threshold T. Sampling is independent per log record and compounds
+  multiplicatively (`p1 * p2`) across separate pipeline hops because no
+  randomness state is carried on the log record.
+
+Unlike `SpanSamplingPolicy`, an OTLP `LogRecord` does not carry `trace_state`,
+so `LogSamplingPolicy` does not read or update W3C `tracestate` and defines no
+sampling mode or `sampling_precision`. Consequently, traces sampled using an
+explicit `ot=rv:...` tracestate randomness value (rather than a random
+`trace_id`) do not share R with `LogSamplingPolicy`, and full 56-bit thresholds
+may differ slightly at the boundary from a `SpanSamplingPolicy` that truncates
+thresholds to a lower `sampling_precision`.
+
+In an OpenTelemetry Logs SDK, `LogRecordProcessor.Enabled` MUST NOT draw a fresh
+random R when `trace_id` is absent or invalid (doing so would double-sample when
+`OnEmit` evaluates the policy independently, reducing keep probability to
+`p^2`). An SDK MAY short-circuit `LogRecordProcessor.Enabled` to `false` for a
+`LogSamplingPolicy` only when every matcher on the policy is determinable from
+the `Enabled` parameters (and the SDK `Resource`) and evaluates to `true`, and
+the sampling decision is a deterministic drop repeatable in `OnEmit` (that is,
+`percentage == 0`, or a valid `trace_id` is available from the `Context` and
+yields `R < T`).
+
+`LogSamplingPolicy` reuses `LogMatcher` and `LogFieldSelector` from
+[Log Selectors](#log-selectors).
+
 ## Log Transform Policy
 
-`LogTransformPolicy` modifies a log record that survives the filter stage.
+`LogTransformPolicy` modifies a log record that survives the filter and sampling
+stages.
 
 ```
 LogTransformPolicy {
@@ -695,7 +770,7 @@ SpanSamplingPolicy {
 }
 
 SamplingConfig {
-  percentage:         double        // REQUIRED, 0 to 100
+  percentage:         double        // REQUIRED, finite value from 0 to 100
   mode:               SamplingMode  // OPTIONAL, defaults to SAMPLING_MODE_EQUALIZING
   sampling_precision: uint32        // OPTIONAL, defaults to 4, range 1 to 14
 }
@@ -712,7 +787,8 @@ T = (1 - percentage / 100) * 2^56
 
 A `percentage` of 0 drops every matching span. A `percentage` of 100 does not
 drop any matching spans, although they may be dropped by a different matching
-sampling policy. A value outside the range 0 to 100 is invalid.
+sampling policy. A value outside the range 0 to 100, or a non-finite value
+(`NaN`, `+Inf`, `-Inf`), is invalid.
 
 A consumer evaluates each span on its own and MUST NOT reassemble a trace. A
 dropped span therefore leaves its children behind, with a parent span id that
@@ -775,7 +851,7 @@ so that several stages can sample one trace:
 Telemetry ──────▶│ Filter │──▶│ Sample │──▶│ Transform │──▶ Out
                  └────────┘   └────────┘   └───────────┘
                   logs         traces        logs
-                  metrics
+                  metrics      logs
 ```
 
 A consumer MAY evaluate policies concurrently within a stage. Policies are
@@ -796,19 +872,22 @@ policies that match one record:
    record.
 3. Otherwise the record continues unchanged.
 
-`ACTION_KEEP` is therefore an exemption, not an allowlist: it retains the
-records it matches and does not prune the records it does not match. To build an
-allowlist, write `ACTION_DROP` with `negate: true` on the matchers.
+`ACTION_KEEP` is therefore an exemption within the filter stage, not an
+allowlist: it retains the records it matches against `ACTION_DROP` rules and
+does not prune the records it does not match. To build an allowlist, write
+`ACTION_DROP` with `negate: true` on the matchers. Log records that survive the
+filter stage still enter the sampling stage.
 
-**Sampling stage.** This stage applies to traces. Among the sampling policies
-that match one span, the consumer applies the **most restrictive**
-configuration, which is the one with the highest threshold T, and so the lowest
-effective probability. When the policies tie on threshold, the consumer MAY
-apply any one of them.
+**Sampling stage.** This stage applies to traces and to logs. Among the sampling
+policies that match one span or log record, the consumer applies the **most
+restrictive** configuration, which is the one with the highest threshold T, and
+so the lowest effective probability. When the policies tie on threshold, the
+consumer MAY apply any one of them.
 
-A span therefore has no keep-overrides-drop rule. A `percentage` of 100 states
-an intent to keep, but a policy with a lower percentage still wins, because a
-higher percentage has no sound claim over a lower one.
+Within the sampling stage there is no keep-overrides-drop rule. A `percentage`
+of 100 states an intent not to drop the record in that policy, but a policy with
+a lower percentage still wins, because a higher percentage has no sound claim
+over a lower one.
 
 **Transform stage.** Every matching transform policy contributes its operations.
 The operations run in the order `rename`, `add`, `remove`, `redact` across the
@@ -838,17 +917,17 @@ diagnostics, it SHOULD track both:
    - **`miss`**: Another matching policy in the same stage overrode the intent
      of the policy.
 
-| Stage & Situation                                      | `hit`                            | `miss`                                |
-| ------------------------------------------------------ | -------------------------------- | ------------------------------------- |
-| Filter: keep and drop policies match; record is kept.  | Every matching keep policy.      | Every matching drop policy.           |
-| Filter: only keep policies match; record is kept.      | Every matching keep policy.      | None.                                 |
-| Filter: only drop policies match; record is dropped.   | Every matching drop policy.      | None.                                 |
-| Sampling: decision does not drop the span.             | Every matching sampling policy.  | None.                                 |
-| Sampling: decision drops the span.                     | The most restrictive policy.     | Every other matching sampling policy. |
-| Transform: record survives filter and policy matches.  | Every matching transform policy. | None.                                 |
+| Stage & Situation                                              | `hit`                            | `miss`                                |
+| -------------------------------------------------------------- | -------------------------------- | ------------------------------------- |
+| Filter: keep and drop policies match; record is kept.          | Every matching keep policy.      | Every matching drop policy.           |
+| Filter: only keep policies match; record is kept.              | Every matching keep policy.      | None.                                 |
+| Filter: only drop policies match; record is dropped.           | Every matching drop policy.      | None.                                 |
+| Sampling: decision does not drop the span or log record.       | Every matching sampling policy.  | None.                                 |
+| Sampling: decision drops the span or log record.               | The most restrictive policy.     | Every other matching sampling policy. |
+| Transform: record survives filter/sampling and policy matches. | Every matching transform policy. | None.                                 |
 
 A transform policy is not evaluated against a record that was dropped in the
-filter stage.
+filter or sampling stage.
 
 How a consumer reports these counts and outcomes is outside the scope of this
 document.
@@ -885,7 +964,7 @@ telemetry. A policy is invalid when any of these hold:
 | A typed value is unset, or a `double_value` is non-finite (`NaN`, `+Inf`, `-Inf`).                                                                                    | an empty `ScalarValue`, `double_value: NaN`                     |
 | A filter policy has an unset action.                                                                                                                                  | `action` absent                                                 |
 | A sampling policy has an unset `sampling` or `percentage`.                                                                                                            | `percentage` absent                                             |
-| A sampling configuration is out of range.                                                                                                                             | `percentage: 150`, `sampling_precision: 0`                      |
+| A sampling configuration is out of range or non-finite.                                                                                                               | `percentage: 150`, `percentage: NaN`, `sampling_precision: 0`   |
 | A transform policy carries no operation.                                                                                                                              | no `rename`, `add`, `remove`, or `redact`                       |
 | A transform target, `rename` selector, or `add` source is unset.                                                                                                      | an empty `target`, `from`, `to`, or `source` oneof              |
 | A `LogRename` has overlapping ancestor/descendant `from` and `to` paths in the same root.                                                                             | `from: ["a"]`, `to: ["a", "b"]`                                 |
@@ -941,7 +1020,7 @@ log_filter:
   action: ACTION_DROP
 ```
 
-**Always keep error logs, whatever another policy says.**
+**Keep error logs against broad drop filter policies.**
 
 ```yaml
 id: keep-error-logs
@@ -951,6 +1030,21 @@ log_filter:
     - target: { record_field: LOG_RECORD_FIELD_SEVERITY_NUMBER }
       predicate: { gte: { int_value: 17 } }
   action: ACTION_KEEP
+```
+
+**Sample info logs at 10 percent.**
+
+```yaml
+id: sample-info-logs
+name: Sample info logs at 10 percent
+log_sampling:
+  matches:
+    - target: { record_field: LOG_RECORD_FIELD_SEVERITY_NUMBER }
+      predicate: { gte: { int_value: 9 } }
+    - target: { record_field: LOG_RECORD_FIELD_SEVERITY_NUMBER }
+      predicate: { lt: { int_value: 13 } }
+  sampling:
+    percentage: 10.0
 ```
 
 **Redact an authorization header in place.**
@@ -1136,12 +1230,12 @@ designs, together with what the decision costs.
 ### One atomic policy type per intent
 
 **Decision.** Each intent gets its own top-level message: `LogFilterPolicy`,
-`LogTransformPolicy`, `MetricFilterPolicy`, and `SpanSamplingPolicy`, plus a
-`google.protobuf.Any custom_policy = 100` extension point on `Policy.definition`
-for custom or experimental policy types. A standard policy carries one matcher
-list and one action.
+`LogSamplingPolicy`, `LogTransformPolicy`, `MetricFilterPolicy`, and
+`SpanSamplingPolicy`, plus a `google.protobuf.Any custom_policy = 100` extension
+point on `Policy.definition` for custom or experimental policy types. A standard
+policy carries one matcher list and one action.
 
-**Tradeoff.** Four standard wire types instead of one per signal. A single
+**Tradeoff.** Five standard wire types instead of one per signal. A single
 record that needs both a filter rule and a transform rule now needs two
 policies, and the matcher list is duplicated between them. In exchange, each
 policy stays small, its validity is decidable on its own, a new standard intent
@@ -1170,8 +1264,9 @@ ordering and observability.
 typed configuration.
 
 **Tradeoff.** The single, compact `keep` field that spelled `all`, `none`,
-`50%`, and `100/s` is gone. Each of those now needs a distinct type, and two of
-them are deferred. In exchange there is no string grammar to parse, no casing
+`50%`, and `100/s` is gone. Rate limiting (`100/s`) remains deferred, and
+probabilistic sampling now uses its own policy type rather than overloading
+filter actions. In exchange there is no string grammar to parse, no casing
 bug, no ambiguity between an unset action and a default one, and a control plane
 can validate a policy without a parser. `optional` gives explicit field presence
 so declarative tooling tells "not configured" from "set to the zero value".
@@ -1179,17 +1274,23 @@ so declarative tooling tells "not configured" from "set to the zero value".
 ### Keep overrides drop, most restrictive within sampling
 
 **Decision.** In the filter stage, which covers logs and metrics, `ACTION_KEEP`
-always wins over `ACTION_DROP`. In the sampling stage, which covers traces, the
-most restrictive configuration applies.
+always wins over `ACTION_DROP`. In the sampling stage, which covers traces and
+logs, the most restrictive configuration applies. Because the stages run in
+order (`Filter` then `Sample`), `ACTION_KEEP` exempts a record from filter
+`ACTION_DROP` rules only; surviving records still enter the sampling stage.
 
-**Tradeoff.** A blanket keep policy can silently defeat a later drop policy, so
-an author who wants a hard drop must be sure no keep policy matches the same
-records. A "most restrictive wins" rule would make a drop unconditional instead.
-The chosen rule is commutative, matches the safe-by-default principle, and gives
-an operator one clear way to protect critical telemetry, such as error logs,
-from a broad cost-control rule. Within sampling, "most restrictive" is the only
-sound rule, because a higher percentage has no meaningful claim over a lower
-one.
+**Tradeoff.** Within the filter stage, a blanket keep policy can silently defeat
+a drop policy, so an author who wants a deterministic drop via `LogFilterPolicy`
+must be sure no keep policy matches the same records (by contrast, a
+`LogSamplingPolicy` with `percentage: 0` drops unconditionally in the sampling
+stage). Conversely, protecting critical logs such as error logs from a broad
+`LogSamplingPolicy` requires narrowing the sampling policy's `matches` (for
+example, matching only severities below `ERROR`), rather than relying on a
+`LogFilterPolicy` with `ACTION_KEEP`. Keeping the two stages orthogonal keeps
+precedence simple, commutative, and consistent across logs and traces: within
+filtering `ACTION_KEEP` overrides `ACTION_DROP`, and within sampling "most
+restrictive" is the only sound rule because a higher percentage has no
+meaningful claim over a lower one.
 
 ### Traces carry sampling only
 
@@ -1197,13 +1298,14 @@ one.
 of 0 expresses a deterministic drop and a `percentage` of 100 expresses a
 deterministic keep.
 
-**Tradeoff.** A span gets no exemption rule. A policy that states 100 percent
-still loses to a policy that states 5 percent, so an author cannot protect a
-span from a broad sampling rule the way `ACTION_KEEP` protects a log record. A
-separate deterministic span filter would restore that, at the cost of a second
-trace policy type and a second precedence rule for one signal. Sampling already
-covers both ends of the range, so the extra type earns nothing until a concrete
-need for the exemption appears. See [Deferred Features](#deferred-features).
+**Tradeoff.** A span gets no filter-stage exemption rule. A policy that states
+100 percent still loses to a policy that states 5 percent, so an author cannot
+protect a span from a broad drop rule the way `ACTION_KEEP` protects a log
+record from `LogFilterPolicy` drops. A separate deterministic span filter would
+restore that, at the cost of a second trace policy type and a second precedence
+rule for one signal. Sampling already covers both ends of the range, so the
+extra type earns nothing until a concrete need for the exemption appears. See
+[Deferred Features](#deferred-features).
 
 ### One shared predicate message
 
@@ -1350,17 +1452,20 @@ a selector for it would encode a dependency on a field that is on its way out.
 Sharing `ScopeField` also fixes an asymmetry in which the scope name and version
 were reachable for metrics and traces but not for logs.
 
-### Log sampling and rate limiting are deferred
+### Log rate limiting and consistent sampling keys are deferred
 
-**Decision.** This version defines no percentage sampling and no rate limit for
-logs.
+**Decision.** `LogSamplingPolicy` supports percentage sampling (deriving
+56-bit randomness from `trace_id` when present and falling back to a uniform
+random value per log record when absent), without rate limiting or an
+attribute-based consistent sampling key.
 
-**Tradeoff.** Three real capabilities are absent: percentage sampling for logs,
-a rate limit expressed as a count per window, and the consistent-sampling key
-that keeps every log line of one request together. A cost-control policy set
-must express those through a drop rule or through a component outside this
-specification. They return as a `LogSamplingPolicy`, which needs no change to
-any type defined here. See [Deferred Features](#deferred-features).
+**Tradeoff.** Two capabilities are absent: a rate limit expressed as a count per
+window, and a consistent-sampling key over an arbitrary attribute (such as
+`session.id` or `service.instance.id`). Rate limiting requires stateful windowed
+counters, and OpenTelemetry has not yet standardized a cross-language hashing
+convention for attribute-based consistent sampling. Both can be added later to
+`LogSamplingConfig` without breaking `LogSamplingPolicy`. See
+[Deferred Features](#deferred-features).
 
 ### A transform inserts a typed value
 
@@ -1414,9 +1519,8 @@ change to the types defined here.
 | ---------------------------- | ----------------------------------------------------------------------------------------------- |
 | Deterministic span filtering | A `SpanFilterPolicy` with an `Action` and post-completion span fields (status, events, links).  |
 | Tail-based trace sampling    | A `TraceSamplingPolicy` operating on a trace.                                                   |
-| Log percentage sampling      | A `LogSamplingPolicy` with a sampling configuration.                                            |
-| Log rate limiting            | A rate configuration on `LogSamplingPolicy`.                                                    |
-| Consistent sampling key      | A selector field on `LogSamplingPolicy`.                                                        |
+| Log rate limiting            | A rate configuration on `LogSamplingConfig`.                                                    |
+| Consistent sampling key      | A selector field on `LogSamplingConfig`.                                                        |
 | Metric rate adjustment       | A `MetricRatePolicy`, reusing `MetricMatcher`.                                                  |
 | Resource transformation      | A `ResourceTransformPolicy` with optional signal selection.                                     |
 | Metric transformation        | A `MetricTransformPolicy`, reusing `MetricFieldSelector`.                                       |

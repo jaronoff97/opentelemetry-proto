@@ -51,7 +51,70 @@ message LogFilterPolicy {
   optional Action action = 2;
 }
 
-// LogTransformPolicy modifies a log record that survives the filter stage.
+// LogSamplingPolicy samples a log record by probability.
+//
+// A consumer evaluates each log record that survives the filter stage on its
+// own, using a 56-bit unsigned integer randomness value R in [0, 2^56)
+// compared against an integer rejection threshold
+// T = 2^56 - round((percentage / 100) * 2^56) in [0, 2^56] using 64-bit
+// unsigned integer arithmetic, keeping the log record when R >= T. When the
+// log record carries a valid trace_id (16 bytes, not all zeroes), R is read
+// from the trailing 7 bytes of trace_id (trace_id[9..15]) interpreted as an
+// unsigned 56-bit big-endian integer so trace-correlated logs are sampled
+// consistently with their trace. When trace_id is absent or invalid, the
+// consumer draws a single fresh uniform 56-bit random integer R in [0, 2^56)
+// per log record.
+//
+// A log record that no sampling policy matches passes through. When several
+// sampling policies match one log record, the most restrictive one applies,
+// which is the one with the highest threshold (lowest percentage), tested once
+// against the record's R. A percentage of 0 (T = 2^56) drops every matching
+// log record, and a percentage of 100 (T = 0) does not drop any matching log
+// records, although they may be dropped by a different matching sampling
+// policy.
+//
+// Status: [Development]
+//
+// [Since next]
+message LogSamplingPolicy {
+  // Conditions that a log record MUST satisfy.
+  //
+  // A consumer combines the matchers with AND: every matcher MUST report true
+  // before the sampling applies. When matches is empty, the policy matches
+  // every log record.
+  //
+  // [Since next]
+  repeated LogMatcher matches = 1;
+
+  // How to sample a log record that satisfies every matcher.
+  //
+  // A policy with an unset sampling configuration is invalid.
+  //
+  // [Since next]
+  LogSamplingConfig sampling = 2;
+}
+
+// LogSamplingConfig sets the probability of a log sampling decision.
+//
+// Status: [Development]
+//
+// [Since next]
+message LogSamplingConfig {
+  // The share of matching log records to keep, from 0 to 100.
+  //
+  // The field is optional so that a consumer tells an unset percentage from 0.
+  // A policy with an unset percentage, a value outside the range 0 to 100, or
+  // a non-finite value (NaN, +Inf, -Inf) is invalid. A value of 0 drops every
+  // matching log record. A value of 100 does not drop any matching log
+  // records, although they may be dropped by a different matching sampling
+  // policy.
+  //
+  // [Since next]
+  optional double percentage = 1;
+}
+
+// LogTransformPolicy modifies a log record that survives the filter and
+// sampling stages.
 //
 // A consumer applies the operations in one fixed order: rename, then add,
 // then remove, then redact. Within each operation stage, operations across
