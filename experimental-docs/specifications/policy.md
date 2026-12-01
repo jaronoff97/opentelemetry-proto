@@ -37,6 +37,8 @@
 - [Metric Filter Policy](#metric-filter-policy)
   * [Granularity](#granularity)
   * [Metric Selectors](#metric-selectors)
+- [Span Filter Policy](#span-filter-policy)
+  * [Span Filter Selectors](#span-filter-selectors)
 - [Span Sampling Policy](#span-sampling-policy)
   * [Span Selectors](#span-selectors)
   * [Sampling Modes](#sampling-modes)
@@ -59,7 +61,7 @@
   * [The `Policy` envelope is mandatory](#the-policy-envelope-is-mandatory)
   * [A typed action, not a polymorphic keep string](#a-typed-action-not-a-polymorphic-keep-string)
   * [Keep overrides drop, most restrictive within sampling](#keep-overrides-drop-most-restrictive-within-sampling)
-  * [Traces carry sampling only](#traces-carry-sampling-only)
+  * [Separate span filter and span sampling policies](#separate-span-filter-and-span-sampling-policies)
   * [One shared predicate message](#one-shared-predicate-message)
   * [The target is a message, not an inline oneof](#the-target-is-a-message-not-an-inline-oneof)
   * [The target never carries the expected value](#the-target-never-carries-the-expected-value)
@@ -102,13 +104,14 @@ policy is an independent unit. A policy MUST NOT reference another policy, and a
 policy MUST NOT depend on its position in a list. This independence lets a
 consumer evaluate a large policy set in parallel without coordination.
 
-This document defines four standard policy types:
+This document defines five standard policy types:
 
 | Policy               | Signal  | Effect                                 |
 | -------------------- | ------- | -------------------------------------- |
 | `LogFilterPolicy`    | Logs    | Keeps or drops a log record.           |
 | `LogTransformPolicy` | Logs    | Modifies a surviving log record.       |
 | `MetricFilterPolicy` | Metrics | Keeps or drops a metric or data point. |
+| `SpanFilterPolicy`   | Traces  | Keeps or drops a span.                 |
 | `SpanSamplingPolicy` | Traces  | Samples a span by probability.         |
 
 In addition, the `Policy` envelope includes a `custom_policy`
@@ -161,11 +164,11 @@ policy MUST NOT match, keep, drop, sample, or transform any telemetry.
 Every policy type carries a `matches` list. A consumer combines the matchers
 with AND: every matcher MUST report true before the policy applies.
 
-A filter policy (`LogFilterPolicy`, `MetricFilterPolicy`) MUST carry at least
-one matcher; a consumer MUST reject a filter policy with an empty `matches`
-list so that a filter policy cannot drop or keep every record by accident. On
-`LogTransformPolicy` and `SpanSamplingPolicy`, `matches` MAY be empty, in
-which case the policy matches every log record or span.
+A filter policy (`LogFilterPolicy`, `MetricFilterPolicy`, `SpanFilterPolicy`)
+MUST carry at least one matcher; a consumer MUST reject a filter policy with an
+empty `matches` list so that a filter policy cannot drop or keep every record by
+accident. On `LogTransformPolicy` and `SpanSamplingPolicy`, `matches` MAY be
+empty, in which case the policy matches every log record or span.
 
 A matcher has three parts:
 
@@ -683,6 +686,78 @@ the prune leaves empty.
 | `METRIC_DESCRIPTOR_FIELD_AGGREGATION_TEMPORALITY` | `"DELTA"` or `"CUMULATIVE"`. A type that carries no temporality does not match.         |
 | `METRIC_DESCRIPTOR_FIELD_IS_MONOTONIC`            | A boolean. A type other than a Sum does not match.                                      |
 
+## Span Filter Policy
+
+`SpanFilterPolicy` keeps or drops a span. A consumer evaluates each span on its
+own and MUST NOT reassemble a trace. A dropped span therefore leaves its
+children behind, with a parent span id that names a span no longer in the
+stream, unless the consumer suppresses span creation before the span starts. A
+consumer SHOULD document this effect.
+
+```
+SpanFilterPolicy {
+  matches: SpanFilterMatcher[]  // REQUIRED, at least one
+  action:  Action               // REQUIRED, ACTION_KEEP or ACTION_DROP
+}
+```
+
+A policy with an unset action, or with `ACTION_UNSPECIFIED`, is invalid.
+
+When an `ACTION_DROP` `SpanFilterPolicy` matches an entire instrumentation scope
+(its matchers inspect only `resource_attribute`, `scope_attribute`, or
+`scope_field`) and no active `ACTION_KEEP` `SpanFilterPolicy` can match any span
+from that scope, an SDK consumer SHOULD short-circuit `TracerConfig.enabled =
+false` (`Tracer.Enabled() == false`) so spans from that scope are not created.
+
+### Span Filter Selectors
+
+`SpanFilterFieldSelector` (used by `SpanFilterMatcher`) selects any creation-time
+or post-completion field or attribute of a span:
+
+| Variant              | Type                    | Description                                                     |
+| -------------------- | ----------------------- | --------------------------------------------------------------- |
+| `record_field`       | `SpanFilterRecordField` | A first-class or post-completion field of the span.             |
+| `span_attribute`     | `AttributePath`         | A span attribute.                                               |
+| `resource_attribute` | `AttributePath`         | A resource attribute.                                           |
+| `scope_attribute`    | `AttributePath`         | An instrumentation scope attribute.                             |
+| `scope_field`        | `ScopeField`            | A first-class field of the instrumentation scope.               |
+| `event_attribute`    | `AttributePath`         | An attribute on any event of the span (see multi-valued below). |
+
+`SpanFilterRecordField` values:
+
+| Value                                     | Read as                                                                                                                                  |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `SPAN_FILTER_RECORD_FIELD_NAME`           | The span name.                                                                                                                           |
+| `SPAN_FILTER_RECORD_FIELD_TRACE_ID`       | 32-character lowercase hexadecimal text.                                                                                                 |
+| `SPAN_FILTER_RECORD_FIELD_SPAN_ID`        | 16-character lowercase hexadecimal text.                                                                                                 |
+| `SPAN_FILTER_RECORD_FIELD_PARENT_SPAN_ID` | 16-character lowercase hexadecimal text. A root span reads the empty text, and `exists` reports false.                                   |
+| `SPAN_FILTER_RECORD_FIELD_TRACE_STATE`    | The W3C tracestate.                                                                                                                      |
+| `SPAN_FILTER_RECORD_FIELD_KIND`           | `"INTERNAL"`, `"SERVER"`, `"CLIENT"`, `"PRODUCER"`, or `"CONSUMER"`. An unset kind reads `"INTERNAL"`, and `exists` always reports true. |
+| `SPAN_FILTER_RECORD_FIELD_STATUS_CODE`    | `"UNSET"`, `"OK"`, or `"ERROR"`. An unset status reads `"UNSET"`, and `exists` reports false for `"UNSET"`.                              |
+| `SPAN_FILTER_RECORD_FIELD_STATUS_MESSAGE` | The status message.                                                                                                                      |
+| `SPAN_FILTER_RECORD_FIELD_EVENT_NAME`     | The name of any event of the span (see multi-valued below).                                                                              |
+| `SPAN_FILTER_RECORD_FIELD_LINK_TRACE_ID`  | 32-character lowercase hexadecimal trace id of any link of the span (see multi-valued below).                                            |
+
+**Multi-valued event and link targets.** `event_attribute`,
+`SPAN_FILTER_RECORD_FIELD_EVENT_NAME`, and
+`SPAN_FILTER_RECORD_FIELD_LINK_TRACE_ID` evaluate against the span's repeated
+`events` or `links`. Before `negate`, the matcher reports true when **any**
+event or link satisfies the predicate:
+
+- For `SPAN_FILTER_RECORD_FIELD_EVENT_NAME`, `exists` reports true when any
+  event has a non-empty `name`.
+- For `SPAN_FILTER_RECORD_FIELD_LINK_TRACE_ID`, links with an empty or all-zero
+  `trace_id` do not satisfy any predicate (unlike scalar identifier fields in
+  [Identifier Fields](#identifier-fields), they do not read `""` for string
+  predicates).
+- A span with no events, no links, or only empty or all-zero link trace ids
+  evaluates to false before `negate`.
+- Each matcher evaluates independently across the span's events or links; two
+  matchers in the same policy do not require the same event or link to satisfy
+  both predicates.
+- When `negate` is `true`, the consumer inverts the overall matcher result
+  (matching when no event or link satisfies the predicate).
+
 ## Span Sampling Policy
 
 `SpanSamplingPolicy` samples a span by probability. It follows the
@@ -722,8 +797,8 @@ names a span no longer in the stream. A consumer SHOULD document this effect.
 creation (head) so SDKs can evaluate it at `StartSpan` and propagate the
 updated `tracestate` to downstream spans. Post-creation enforcement (such as in a
 Collector) cannot propagate downstream and may leave child spans orphaned;
-post-completion fields (status, events, links) are deferred to
-`SpanFilterPolicy`.
+post-completion fields (status, events, links) are supported by
+[`SpanFilterPolicy`](#span-filter-policy).
 
 ### Span Selectors
 
@@ -737,14 +812,14 @@ post-completion fields (status, events, links) are deferred to
 
 `SpanRecordField` values:
 
-| Value                              | Read as                                                                                                            |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `SPAN_RECORD_FIELD_NAME`           | The span name.                                                                                                     |
-| `SPAN_RECORD_FIELD_TRACE_ID`       | 32-character lowercase hexadecimal text.                                                                           |
-| `SPAN_RECORD_FIELD_SPAN_ID`        | 16-character lowercase hexadecimal text.                                                                           |
-| `SPAN_RECORD_FIELD_PARENT_SPAN_ID` | 16-character lowercase hexadecimal text. A root span reads the empty text, and `exists` reports false.             |
-| `SPAN_RECORD_FIELD_TRACE_STATE`    | The W3C tracestate.                                                                                                |
-| `SPAN_RECORD_FIELD_KIND`           | `"INTERNAL"`, `"SERVER"`, `"CLIENT"`, `"PRODUCER"`, or `"CONSUMER"`. A span with an unset kind reads `"INTERNAL"`. |
+| Value                              | Read as                                                                                                                                  |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `SPAN_RECORD_FIELD_NAME`           | The span name.                                                                                                                           |
+| `SPAN_RECORD_FIELD_TRACE_ID`       | 32-character lowercase hexadecimal text.                                                                                                 |
+| `SPAN_RECORD_FIELD_SPAN_ID`        | 16-character lowercase hexadecimal text.                                                                                                 |
+| `SPAN_RECORD_FIELD_PARENT_SPAN_ID` | 16-character lowercase hexadecimal text. A root span reads the empty text, and `exists` reports false.                                   |
+| `SPAN_RECORD_FIELD_TRACE_STATE`    | The W3C tracestate.                                                                                                                      |
+| `SPAN_RECORD_FIELD_KIND`           | `"INTERNAL"`, `"SERVER"`, `"CLIENT"`, `"PRODUCER"`, or `"CONSUMER"`. An unset kind reads `"INTERNAL"`, and `exists` always reports true. |
 
 ### Sampling Modes
 
@@ -776,29 +851,44 @@ Telemetry ──────▶│ Filter │──▶│ Sample │──▶│
                  └────────┘   └────────┘   └───────────┘
                   logs         traces        logs
                   metrics
+                  traces
 ```
 
 A consumer MAY evaluate policies concurrently within a stage. Policies are
 independent, so a stage needs no coordination.
 
-Telemetry that a stage removes MUST NOT reach a later stage.
+Telemetry that a stage removes MUST NOT reach a later stage (see
+[Precedence](#precedence) for the SDK head-sampling evaluation order between
+`SpanSamplingPolicy` and `SpanFilterPolicy`).
 
 ### Precedence
 
 **Default disposition.** Telemetry that no policy matches passes through
 unchanged.
 
-**Filter stage.** This stage applies to logs and to metrics. Among the filter
-policies that match one record:
+**Filter stage.** This stage applies to logs, to metrics, and to traces. Among
+the filter policies that match one record:
 
 1. When any policy states `ACTION_KEEP`, the consumer keeps the record.
 2. Otherwise, when any policy states `ACTION_DROP`, the consumer drops the
    record.
 3. Otherwise the record continues unchanged.
 
-`ACTION_KEEP` is therefore an exemption, not an allowlist: it retains the
-records it matches and does not prune the records it does not match. To build an
-allowlist, write `ACTION_DROP` with `negate: true` on the matchers.
+`ACTION_KEEP` is therefore an exemption within the filter stage, not an
+allowlist: it retains the records it matches against `ACTION_DROP` rules and
+does not prune the records it does not match. To build an allowlist, write
+`ACTION_DROP` with `negate: true` on the matchers. Spans that survive the filter
+stage still enter the sampling stage.
+
+Because a span dropped by either `SpanFilterPolicy` or `SpanSamplingPolicy` is
+dropped overall, an SDK MAY evaluate `SpanSamplingPolicy` at `StartSpan` (head
+sampling, to propagate `tracestate`) and evaluate `SpanFilterPolicy` rules that
+are not short-circuited at the scope level at span end, provided that
+`SpanFilterPolicy` evaluates `SPAN_FILTER_RECORD_FIELD_TRACE_STATE` against the
+arriving (pre-sampling) `trace_state` rather than mutations written by
+`SpanSamplingPolicy`. When an SDK uses this split evaluation, `tracestate` and
+`Sampled` flags propagated at `StartSpan` remain visible to child and downstream
+spans even if `SpanFilterPolicy` later drops the span at span end.
 
 **Sampling stage.** This stage applies to traces. Among the sampling policies
 that match one span, the consumer applies the **most restrictive**
@@ -806,9 +896,10 @@ configuration, which is the one with the highest threshold T, and so the lowest
 effective probability. When the policies tie on threshold, the consumer MAY
 apply any one of them.
 
-A span therefore has no keep-overrides-drop rule. A `percentage` of 100 states
-an intent to keep, but a policy with a lower percentage still wins, because a
-higher percentage has no sound claim over a lower one.
+Within the sampling stage there is no keep-overrides-drop rule. A `percentage`
+of 100 states an intent not to drop the span in that policy, but a policy with a
+lower percentage still wins, because a higher percentage has no sound claim over
+a lower one. Deterministic keep/drop exemptions belong in `SpanFilterPolicy`.
 
 **Transform stage.** Every matching transform policy contributes its operations.
 The operations run in the order `rename`, `add`, `remove`, `redact` across the
@@ -848,7 +939,11 @@ diagnostics, it SHOULD track both:
 | Transform: record survives filter and policy matches.  | Every matching transform policy. | None.                                 |
 
 A transform policy is not evaluated against a record that was dropped in the
-filter stage.
+filter stage. Similarly, a sampling policy is not logically evaluated against a
+span dropped in the filter stage (when an SDK evaluates `SpanSamplingPolicy` at
+`StartSpan` and `SpanFilterPolicy` at span end, per-stage match-outcome counts
+may reflect the SDK's actual evaluation order while the final keep or drop
+disposition is unchanged).
 
 How a consumer reports these counts and outcomes is outside the scope of this
 document.
@@ -883,7 +978,7 @@ telemetry. A policy is invalid when any of these hold:
 | A policy uses an optional predicate, target, or operation that the consumer does not support.                                                                         | `predicate: { regex: "..." }` on a consumer without RE2 support |
 | A policy or sub-message carries an unrecognized enum value, `oneof` variant, or unknown field.                                                                        | a field from a newer schema version                             |
 | A typed value is unset, or a `double_value` is non-finite (`NaN`, `+Inf`, `-Inf`).                                                                                    | an empty `ScalarValue`, `double_value: NaN`                     |
-| A filter policy has an unset action.                                                                                                                                  | `action` absent                                                 |
+| A filter policy has an unset action or `ACTION_UNSPECIFIED`.                                                                                                          | `action` absent or `ACTION_UNSPECIFIED`                         |
 | A sampling policy has an unset `sampling` or `percentage`.                                                                                                            | `percentage` absent                                             |
 | A sampling configuration is out of range.                                                                                                                             | `percentage: 150`, `sampling_precision: 0`                      |
 | A transform policy carries no operation.                                                                                                                              | no `rename`, `add`, `remove`, or `redact`                       |
@@ -1001,12 +1096,23 @@ metric_filter:
 ```yaml
 id: drop-health-check-spans
 name: Drop health check spans
-span_sampling:
+span_filter:
   matches:
     - target: { span_attribute: { path: ["http.route"] } }
       predicate: { glob: "/health*" }
-  sampling:
-    percentage: 0.0
+  action: ACTION_DROP
+```
+
+**Exempt error spans from broad span drop rules.**
+
+```yaml
+id: keep-error-spans
+name: Keep error spans
+span_filter:
+  matches:
+    - target: { record_field: SPAN_FILTER_RECORD_FIELD_STATUS_CODE }
+      predicate: { equals: { string_value: ERROR } }
+  action: ACTION_KEEP
 ```
 
 **Sample database spans at 5 percent.**
@@ -1136,12 +1242,12 @@ designs, together with what the decision costs.
 ### One atomic policy type per intent
 
 **Decision.** Each intent gets its own top-level message: `LogFilterPolicy`,
-`LogTransformPolicy`, `MetricFilterPolicy`, and `SpanSamplingPolicy`, plus a
-`google.protobuf.Any custom_policy = 100` extension point on `Policy.definition`
-for custom or experimental policy types. A standard policy carries one matcher
-list and one action.
+`LogTransformPolicy`, `MetricFilterPolicy`, `SpanFilterPolicy`, and
+`SpanSamplingPolicy`, plus a `google.protobuf.Any custom_policy = 100` extension
+point on `Policy.definition` for custom or experimental policy types. A standard
+policy carries one matcher list and one action.
 
-**Tradeoff.** Four standard wire types instead of one per signal. A single
+**Tradeoff.** Five standard wire types instead of one per signal. A single
 record that needs both a filter rule and a transform rule now needs two
 policies, and the matcher list is duplicated between them. In exchange, each
 policy stays small, its validity is decidable on its own, a new standard intent
@@ -1178,41 +1284,44 @@ so declarative tooling tells "not configured" from "set to the zero value".
 
 ### Keep overrides drop, most restrictive within sampling
 
-**Decision.** In the filter stage, which covers logs and metrics, `ACTION_KEEP`
-always wins over `ACTION_DROP`. In the sampling stage, which covers traces, the
-most restrictive configuration applies.
+**Decision.** In the filter stage, which covers logs, metrics, and traces,
+`ACTION_KEEP` always wins over `ACTION_DROP`. In the sampling stage, which
+covers traces, the most restrictive configuration applies.
 
 **Tradeoff.** A blanket keep policy can silently defeat a later drop policy, so
 an author who wants a hard drop must be sure no keep policy matches the same
 records. A "most restrictive wins" rule would make a drop unconditional instead.
 The chosen rule is commutative, matches the safe-by-default principle, and gives
-an operator one clear way to protect critical telemetry, such as error logs,
-from a broad cost-control rule. Within sampling, "most restrictive" is the only
-sound rule, because a higher percentage has no meaningful claim over a lower
-one.
+an operator one clear way to protect critical telemetry, such as error logs or
+error spans, from a broad cost-control drop rule. Within sampling, "most
+restrictive" is the only sound rule, because a higher percentage has no
+meaningful claim over a lower one.
 
-### Traces carry sampling only
+### Separate span filter and span sampling policies
 
-**Decision.** Traces have one policy type, `SpanSamplingPolicy`. A `percentage`
-of 0 expresses a deterministic drop and a `percentage` of 100 expresses a
-deterministic keep.
+**Decision.** Traces have two policy types: `SpanFilterPolicy` for deterministic
+keep/drop decisions (including post-completion fields such as status, events,
+and links, as well as scope-level disablement), and `SpanSamplingPolicy` for
+head probabilistic sampling on creation-time fields with W3C `tracestate`
+propagation. `SpanFilterPolicy` uses `SpanFilterFieldSelector`, while
+`SpanSamplingPolicy` retains the narrower creation-time-only `SpanFieldSelector`.
 
-**Tradeoff.** A span gets no exemption rule. A policy that states 100 percent
-still loses to a policy that states 5 percent, so an author cannot protect a
-span from a broad sampling rule the way `ACTION_KEEP` protects a log record. A
-separate deterministic span filter would restore that, at the cost of a second
-trace policy type and a second precedence rule for one signal. Sampling already
-covers both ends of the range, so the extra type earns nothing until a concrete
-need for the exemption appears. See [Deferred Features](#deferred-features).
+**Tradeoff.** Two trace policy types and two span selector messages instead of
+one. In exchange, deterministic dropping and `ACTION_KEEP` exemptions no longer
+have to overload `SpanSamplingPolicy` (`percentage: 0`), post-completion span
+fields become available for filtering without making them accidentally
+expressible on head-sampling rules, and SDKs can short-circuit scope-only
+`SpanFilterPolicy` drops via `TracerConfigurator` while keeping
+`SpanSamplingPolicy` focused on probabilistic sampling.
 
 ### One shared predicate message
 
 **Decision.** `Predicate` is defined once in `common.proto` and reused by
-`LogMatcher`, `MetricMatcher`, and `SpanMatcher`.
+`LogMatcher`, `MetricMatcher`, `SpanFilterMatcher`, and `SpanMatcher`.
 
 **Tradeoff.** One extra level of message nesting on the wire, and one more
 allocation per matcher in a naive decoder. In exchange the nine predicate
-variants are defined once rather than three times, and they cannot drift apart
+variants are defined once rather than four times, and they cannot drift apart
 as new signals arrive.
 
 ### The target is a message, not an inline oneof
@@ -1227,9 +1336,9 @@ every message.
 
 ### The target never carries the expected value
 
-**Decision.** A metric type, an aggregation temporality, a monotonicity flag,
-and a span kind are all first-class **fields** on the selector, read by a normal
-predicate against their canonical uppercase name.
+**Decision.** A metric type, an aggregation temporality, a monotonicity flag, a
+span kind, and a span status code are all first-class **fields** on the
+selector, read by a normal predicate against their canonical uppercase name.
 
 **Tradeoff.** `descriptor_field: TYPE` with
 `equals: { string_value: "HISTOGRAM" }` is longer to write than
@@ -1412,7 +1521,6 @@ change to the types defined here.
 
 | Feature                      | How it returns                                                                                  |
 | ---------------------------- | ----------------------------------------------------------------------------------------------- |
-| Deterministic span filtering | A `SpanFilterPolicy` with an `Action` and post-completion span fields (status, events, links).  |
 | Tail-based trace sampling    | A `TraceSamplingPolicy` operating on a trace.                                                   |
 | Log percentage sampling      | A `LogSamplingPolicy` with a sampling configuration.                                            |
 | Log rate limiting            | A rate configuration on `LogSamplingPolicy`.                                                    |
@@ -1420,8 +1528,7 @@ change to the types defined here.
 | Metric rate adjustment       | A `MetricRatePolicy`, reusing `MetricMatcher`.                                                  |
 | Resource transformation      | A `ResourceTransformPolicy` with optional signal selection.                                     |
 | Metric transformation        | A `MetricTransformPolicy`, reusing `MetricFieldSelector`.                                       |
-| Span transformation          | A `SpanTransformPolicy`, reusing `SpanFieldSelector`.                                           |
-| Span link matching           | A `link_trace_id` variant on `SpanFieldSelector`.                                               |
+| Span transformation          | A `SpanTransformPolicy`, reusing `SpanFilterFieldSelector`.                                     |
 | Metric value thresholds      | A data point value target on `MetricFieldSelector`.                                             |
 | Boolean expression trees     | Out of scope. Write several policies for OR semantics.                                          |
 | Self-observability metrics   | Metric and attribute definitions in `semantic-conventions`.                                     |
