@@ -15,67 +15,91 @@
 - [Design Principles](#design-principles)
 - [Policy Structure](#policy-structure)
 - [Matching](#matching)
-  * [Field Selection](#field-selection)
-  * [AttributePath](#attributepath)
-  * [Predicates](#predicates)
-    + [**`exists`**](#exists)
-    + [**`glob`**](#glob)
-    + [**`contains`**](#contains)
-    + [**`regex`**](#regex)
-  * [Typed Values](#typed-values)
-  * [Identifier Fields](#identifier-fields)
-  * [Negation](#negation)
+  - [Field Selection](#field-selection)
+  - [AttributePath](#attributepath)
+  - [Predicates](#predicates)
+    - [**`exists`**](#exists)
+    - [**`glob`**](#glob)
+    - [**`contains`**](#contains)
+    - [**`regex`**](#regex)
+  - [Typed Values](#typed-values)
+  - [Identifier Fields](#identifier-fields)
+  - [Negation](#negation)
 - [Log Filter Policy](#log-filter-policy)
-  * [Log Selectors](#log-selectors)
+  - [Log Selectors](#log-selectors)
 - [Log Transform Policy](#log-transform-policy)
-  * [Execution Order](#execution-order)
-  * [Mutation Selectors](#mutation-selectors)
-  * [Rename](#rename)
-  * [Add](#add)
-  * [Remove](#remove)
-  * [Redact](#redact)
+  - [Execution Order](#execution-order)
+  - [Mutation Selectors](#mutation-selectors)
+  - [Rename](#rename)
+  - [Add](#add)
+  - [Remove](#remove)
+  - [Redact](#redact)
 - [Metric Filter Policy](#metric-filter-policy)
-  * [Granularity](#granularity)
-  * [Metric Selectors](#metric-selectors)
+  - [Granularity](#granularity)
+  - [Metric Selectors](#metric-selectors)
 - [Span Sampling Policy](#span-sampling-policy)
-  * [Span Selectors](#span-selectors)
-  * [Sampling Modes](#sampling-modes)
-  * [Tracestate Handling](#tracestate-handling)
+  - [Span Selectors](#span-selectors)
+  - [Sampling Modes](#sampling-modes)
+  - [Tracestate Handling](#tracestate-handling)
 - [Evaluation Model](#evaluation-model)
-  * [Stages](#stages)
-  * [Precedence](#precedence)
-  * [Match Outcome Semantics](#match-outcome-semantics)
+  - [Stages](#stages)
+  - [Precedence](#precedence)
+  - [Match Outcome Semantics](#match-outcome-semantics)
 - [Validation and Error Handling](#validation-and-error-handling)
-  * [Parse Errors](#parse-errors)
-  * [Compilation Errors](#compilation-errors)
-  * [Runtime Errors](#runtime-errors)
+  - [Parse Errors](#parse-errors)
+  - [Compilation Errors](#compilation-errors)
+  - [Runtime Errors](#runtime-errors)
 - [YAML Representation](#yaml-representation)
+- [Policy Providers](#policy-providers)
+  - [Provider Model](#provider-model)
+  - [Provider Priority](#provider-priority)
+  - [Policy Overlay](#policy-overlay)
+  - [Policy Capabilities](#policy-capabilities)
+  - [Policy Encoding](#policy-encoding)
+    - [Decoding](#decoding)
+  - [OpAMP Provider](#opamp-provider)
+    - [Capability Negotiation](#capability-negotiation)
+    - [Policy Delivery](#policy-delivery)
+    - [Delivery Status](#delivery-status)
+    - [Identifying a Policy Client](#identifying-a-policy-client)
+  - [HTTP Provider](#http-provider)
+    - [Request](#request)
+    - [Response](#response)
+    - [Failures](#failures)
+  - [File Provider](#file-provider)
+    - [Format](#format)
+    - [Loading and Reloading](#loading-and-reloading)
+  - [Provider Configuration](#provider-configuration)
 - [Conformance](#conformance)
 - [Implementation Notes](#implementation-notes)
-  * [Choosing a Regular Expression Engine](#choosing-a-regular-expression-engine)
-  * [Identifier Comparison](#identifier-comparison)
+  - [Choosing a Regular Expression Engine](#choosing-a-regular-expression-engine)
+  - [Identifier Comparison](#identifier-comparison)
 - [Design Decisions and Tradeoffs](#design-decisions-and-tradeoffs)
-  * [One atomic policy type per intent](#one-atomic-policy-type-per-intent)
-  * [The `Policy` envelope is mandatory](#the-policy-envelope-is-mandatory)
-  * [A typed action, not a polymorphic keep string](#a-typed-action-not-a-polymorphic-keep-string)
-  * [Keep overrides drop, most restrictive within sampling](#keep-overrides-drop-most-restrictive-within-sampling)
-  * [Traces carry sampling only](#traces-carry-sampling-only)
-  * [One shared predicate message](#one-shared-predicate-message)
-  * [The target is a message, not an inline oneof](#the-target-is-a-message-not-an-inline-oneof)
-  * [The target never carries the expected value](#the-target-never-carries-the-expected-value)
-  * [`exists` is `google.protobuf.Empty`](#exists-is-googleprotobufempty)
-  * [A small predicate set](#a-small-predicate-set)
-  * [Required `glob` and recommended (optional) `regex` (RE2)](#required-glob-and-recommended-optional-regex-re2)
-  * [`regex` is an unanchored partial match](#regex-is-an-unanchored-partial-match)
-  * [Identifier fields are matched as hexadecimal text](#identifier-fields-are-matched-as-hexadecimal-text)
-  * [`contains` is typed and covers arrays](#contains-is-typed-and-covers-arrays)
-  * [An attribute path](#an-attribute-path)
-  * [Metric granularity follows the matchers](#metric-granularity-follows-the-matchers)
-  * [Scope fields are shared, resource schema URL is removed](#scope-fields-are-shared-resource-schema-url-is-removed)
-  * [Log sampling and rate limiting are deferred](#log-sampling-and-rate-limiting-are-deferred)
-  * [A transform inserts a typed value](#a-transform-inserts-a-typed-value)
-  * [Immutable correlation IDs and compile-time transform target validation](#immutable-correlation-ids-and-compile-time-transform-target-validation)
-  * [The transport is out of scope](#the-transport-is-out-of-scope)
+  - [One atomic policy type per intent](#one-atomic-policy-type-per-intent)
+  - [The `Policy` envelope is mandatory](#the-policy-envelope-is-mandatory)
+  - [A typed action, not a polymorphic keep string](#a-typed-action-not-a-polymorphic-keep-string)
+  - [Keep overrides drop, most restrictive within sampling](#keep-overrides-drop-most-restrictive-within-sampling)
+  - [Traces carry sampling only](#traces-carry-sampling-only)
+  - [One shared predicate message](#one-shared-predicate-message)
+  - [The target is a message, not an inline oneof](#the-target-is-a-message-not-an-inline-oneof)
+  - [The target never carries the expected value](#the-target-never-carries-the-expected-value)
+  - [`exists` is `google.protobuf.Empty`](#exists-is-googleprotobufempty)
+  - [A small predicate set](#a-small-predicate-set)
+  - [Required `glob` and recommended (optional) `regex` (RE2)](#required-glob-and-recommended-optional-regex-re2)
+  - [`regex` is an unanchored partial match](#regex-is-an-unanchored-partial-match)
+  - [Identifier fields are matched as hexadecimal text](#identifier-fields-are-matched-as-hexadecimal-text)
+  - [`contains` is typed and covers arrays](#contains-is-typed-and-covers-arrays)
+  - [An attribute path](#an-attribute-path)
+  - [Metric granularity follows the matchers](#metric-granularity-follows-the-matchers)
+  - [Scope fields are shared, resource schema URL is removed](#scope-fields-are-shared-resource-schema-url-is-removed)
+  - [Log sampling and rate limiting are deferred](#log-sampling-and-rate-limiting-are-deferred)
+  - [A transform inserts a typed value](#a-transform-inserts-a-typed-value)
+  - [Immutable correlation IDs and compile-time transform target validation](#immutable-correlation-ids-and-compile-time-transform-target-validation)
+  - [The schema is independent of its providers](#the-schema-is-independent-of-its-providers)
+  - [Providers reuse existing protocols](#providers-reuse-existing-protocols)
+  - [Providers override by whole policy, not by field](#providers-override-by-whole-policy-not-by-field)
+  - [Policies ride OpAMP remote configuration](#policies-ride-opamp-remote-configuration)
+  - [A policy client has its own OpAMP identity](#a-policy-client-has-its-own-opamp-identity)
 - [Deferred Features](#deferred-features)
 - [References](#references)
 
@@ -110,6 +134,9 @@ This document defines four standard policy types:
 | `LogTransformPolicy` | Logs    | Modifies a surviving log record.       |
 | `MetricFilterPolicy` | Metrics | Keeps or drops a metric or data point. |
 | `SpanSamplingPolicy` | Traces  | Samples a span by probability.         |
+
+A consumer receives policies from one or more
+[policy providers](#policy-providers): OpAMP, HTTP, and File.
 
 In addition, the `Policy` envelope includes a `custom_policy`
 (`google.protobuf.Any`) extension point so implementations and distributions can
@@ -147,8 +174,8 @@ identifier, lifecycle state, and operator metadata across all transports:
 | `definition`  | oneof         | -       | REQUIRED. Exactly one standard policy type or `custom_policy`. |
 
 `custom_policy` (`google.protobuf.Any`, field `100`) carries a custom or
-experimental policy payload whose `type_url` (`@type` in Protobuf JSON and
-YAML) uniquely identifies the policy schema.
+experimental policy payload whose `type_url` (`@type` in Protobuf JSON and YAML)
+uniquely identifies the policy schema.
 
 A consumer MUST treat a policy with `enabled` set to `false` as absent. Such a
 policy MUST NOT match, keep, drop, sample, or transform any telemetry.
@@ -162,10 +189,10 @@ Every policy type carries a `matches` list. A consumer combines the matchers
 with AND: every matcher MUST report true before the policy applies.
 
 A filter policy (`LogFilterPolicy`, `MetricFilterPolicy`) MUST carry at least
-one matcher; a consumer MUST reject a filter policy with an empty `matches`
-list so that a filter policy cannot drop or keep every record by accident. On
-`LogTransformPolicy` and `SpanSamplingPolicy`, `matches` MAY be empty, in
-which case the policy matches every log record or span.
+one matcher; a consumer MUST reject a filter policy with an empty `matches` list
+so that a filter policy cannot drop or keep every record by accident. On
+`LogTransformPolicy` and `SpanSamplingPolicy`, `matches` MAY be empty, in which
+case the policy matches every log record or span.
 
 A matcher has three parts:
 
@@ -237,8 +264,8 @@ of map keys.
 - One segment selects a top-level key: `["http.route"]`.
 - Several segments traverse nested maps (`KeyValueList`):
   `["http", "request", "method"]`.
-- Every segment is treated as a map key (if an intermediate value along the
-  path is not a `KeyValueList` map, the target is treated as absent).
+- Every segment is treated as a map key (if an intermediate value along the path
+  is not a `KeyValueList` map, the target is treated as absent).
 - An empty path, or a path containing an empty segment (`""`), is invalid.
 
 The protobuf wraps the list in an `AttributePath` message:
@@ -432,19 +459,19 @@ When `body_field` is selected and `LogRecord.body` is not a `KeyValueList` map
 
 `LogRecordField` values:
 
-| Value                              | Read as                                                          |
-| ---------------------------------- | ---------------------------------------------------------------- |
-| `LOG_RECORD_FIELD_BODY`            | The body.                                                        |
-| `LOG_RECORD_FIELD_SEVERITY_TEXT`   | Text, for example `"INFO"`.                                      |
-| `LOG_RECORD_FIELD_SEVERITY_NUMBER` | A number from 1 to 24.                                           |
-| `LOG_RECORD_FIELD_TRACE_ID`        | 32-character lowercase hexadecimal text.                         |
-| `LOG_RECORD_FIELD_SPAN_ID`         | 16-character lowercase hexadecimal text.                         |
-| `LOG_RECORD_FIELD_EVENT_NAME`      | The event name.                                                  |
+| Value                              | Read as                                  |
+| ---------------------------------- | ---------------------------------------- |
+| `LOG_RECORD_FIELD_BODY`            | The body.                                |
+| `LOG_RECORD_FIELD_SEVERITY_TEXT`   | Text, for example `"INFO"`.              |
+| `LOG_RECORD_FIELD_SEVERITY_NUMBER` | A number from 1 to 24.                   |
+| `LOG_RECORD_FIELD_TRACE_ID`        | 32-character lowercase hexadecimal text. |
+| `LOG_RECORD_FIELD_SPAN_ID`         | 16-character lowercase hexadecimal text. |
+| `LOG_RECORD_FIELD_EVENT_NAME`      | The event name.                          |
 
-`SEVERITY_NUMBER_UNSPECIFIED` (`0`) MUST be treated as absent for all
-predicates (not just `exists`), so numeric comparisons such as `lt: 9` evaluate
-to `false` on log records with no severity set. To match records without a
-severity number, pair `exists` with `negate: true`.
+`SEVERITY_NUMBER_UNSPECIFIED` (`0`) MUST be treated as absent for all predicates
+(not just `exists`), so numeric comparisons such as `lt: 9` evaluate to `false`
+on log records with no severity set. To match records without a severity number,
+pair `exists` with `negate: true`.
 
 ## Log Transform Policy
 
@@ -674,14 +701,14 @@ the prune leaves empty.
 
 `MetricDescriptorField` values:
 
-| Value                                             | Read as                                                                                 |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `METRIC_DESCRIPTOR_FIELD_NAME`                    | The metric name.                                                                        |
-| `METRIC_DESCRIPTOR_FIELD_DESCRIPTION`             | The description.                                                                        |
-| `METRIC_DESCRIPTOR_FIELD_UNIT`                    | The unit.                                                                               |
-| `METRIC_DESCRIPTOR_FIELD_TYPE`                    | `"GAUGE"`, `"SUM"`, `"HISTOGRAM"`, `"EXPONENTIAL_HISTOGRAM"`, or `"SUMMARY"`.           |
-| `METRIC_DESCRIPTOR_FIELD_AGGREGATION_TEMPORALITY` | `"DELTA"` or `"CUMULATIVE"`. A type that carries no temporality does not match.         |
-| `METRIC_DESCRIPTOR_FIELD_IS_MONOTONIC`            | A boolean. A type other than a Sum does not match.                                      |
+| Value                                             | Read as                                                                         |
+| ------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `METRIC_DESCRIPTOR_FIELD_NAME`                    | The metric name.                                                                |
+| `METRIC_DESCRIPTOR_FIELD_DESCRIPTION`             | The description.                                                                |
+| `METRIC_DESCRIPTOR_FIELD_UNIT`                    | The unit.                                                                       |
+| `METRIC_DESCRIPTOR_FIELD_TYPE`                    | `"GAUGE"`, `"SUM"`, `"HISTOGRAM"`, `"EXPONENTIAL_HISTOGRAM"`, or `"SUMMARY"`.   |
+| `METRIC_DESCRIPTOR_FIELD_AGGREGATION_TEMPORALITY` | `"DELTA"` or `"CUMULATIVE"`. A type that carries no temporality does not match. |
+| `METRIC_DESCRIPTOR_FIELD_IS_MONOTONIC`            | A boolean. A type other than a Sum does not match.                              |
 
 ## Span Sampling Policy
 
@@ -719,8 +746,8 @@ dropped span therefore leaves its children behind, with a parent span id that
 names a span no longer in the stream. A consumer SHOULD document this effect.
 
 `SpanSamplingPolicy` restricts its selectors to fields available at span
-creation (head) so SDKs can evaluate it at `StartSpan` and propagate the
-updated `tracestate` to downstream spans. Post-creation enforcement (such as in a
+creation (head) so SDKs can evaluate it at `StartSpan` and propagate the updated
+`tracestate` to downstream spans. Post-creation enforcement (such as in a
 Collector) cannot propagate downstream and may leave child spans orphaned;
 post-completion fields (status, events, links) are deferred to
 `SpanFilterPolicy`.
@@ -838,14 +865,14 @@ diagnostics, it SHOULD track both:
    - **`miss`**: Another matching policy in the same stage overrode the intent
      of the policy.
 
-| Stage & Situation                                      | `hit`                            | `miss`                                |
-| ------------------------------------------------------ | -------------------------------- | ------------------------------------- |
-| Filter: keep and drop policies match; record is kept.  | Every matching keep policy.      | Every matching drop policy.           |
-| Filter: only keep policies match; record is kept.      | Every matching keep policy.      | None.                                 |
-| Filter: only drop policies match; record is dropped.   | Every matching drop policy.      | None.                                 |
-| Sampling: decision does not drop the span.             | Every matching sampling policy.  | None.                                 |
-| Sampling: decision drops the span.                     | The most restrictive policy.     | Every other matching sampling policy. |
-| Transform: record survives filter and policy matches.  | Every matching transform policy. | None.                                 |
+| Stage & Situation                                     | `hit`                            | `miss`                                |
+| ----------------------------------------------------- | -------------------------------- | ------------------------------------- |
+| Filter: keep and drop policies match; record is kept. | Every matching keep policy.      | Every matching drop policy.           |
+| Filter: only keep policies match; record is kept.     | Every matching keep policy.      | None.                                 |
+| Filter: only drop policies match; record is dropped.  | Every matching drop policy.      | None.                                 |
+| Sampling: decision does not drop the span.            | Every matching sampling policy.  | None.                                 |
+| Sampling: decision drops the span.                    | The most restrictive policy.     | Every other matching sampling policy. |
+| Transform: record survives filter and policy matches. | Every matching transform policy. | None.                                 |
 
 A transform policy is not evaluated against a record that was dropped in the
 filter stage.
@@ -921,9 +948,10 @@ A type mismatch is not a runtime error. It is a non-match. See
 
 Protocol Buffers (binary and canonical Protobuf JSON) is the wire format, so
 consumers (such as SDKs) are NOT required to support YAML. When a policy server,
-CLI, or documentation represents a policy in YAML (as in the examples below), the
-YAML representation MUST use the [YAML 1.2 Core Schema](https://yaml.org/spec/1.2.2/#103-core-schema)
-and map 1:1 onto the canonical Protobuf JSON schema (matching how
+CLI, or documentation represents a policy in YAML (as in the examples below),
+the YAML representation MUST use the
+[YAML 1.2 Core Schema](https://yaml.org/spec/1.2.2/#103-core-schema) and map 1:1
+onto the canonical Protobuf JSON schema (matching how
 [OpenTelemetry Declarative Configuration](https://opentelemetry.io/docs/specs/otel/configuration/data-model/)
 maps YAML 1.2 files onto its JSON Schema).
 
@@ -1023,6 +1051,481 @@ span_sampling:
     mode: SAMPLING_MODE_EQUALIZING
 ```
 
+## Policy Providers
+
+A **policy provider** supplies a [`PolicySet`](#policy-structure) to a consumer.
+This section defines three standard providers, OpAMP, HTTP, and File, and the
+rules a consumer follows to combine the sets they supply. Every provider carries
+the same `PolicySet` message, so a policy behaves identically whatever provider
+supplied it.
+
+The providers reuse existing protocols. The OpAMP provider uses OpAMP remote
+configuration and custom capabilities, and the HTTP provider uses plain HTTP
+conditional requests. No provider defines a new Protobuf message.
+
+### Provider Model
+
+```
+ ┌──────────────┐  priority 1
+ │ OpAMP Server │─────────────┐
+ └──────────────┘             │
+ ┌──────────────┐  priority 2 │    ┌───────────┐    ┌─────────────────────┐
+ │ HTTP Server  │─────────────┼───▶│  Overlay  │───▶│ Effective PolicySet │──▶ Evaluation
+ └──────────────┘             │    │  (by id)  │    └─────────────────────┘
+ ┌──────────────┐  priority 3 │    └───────────┘
+ │ File         │─────────────┘
+ └──────────────┘
+```
+
+A consumer MAY configure zero or more provider instances. A consumer with no
+configured provider evaluates no policy, so its telemetry passes through
+unchanged.
+
+Each provider instance holds its own **snapshot**: the complete `PolicySet` it
+supplied most recently. Every standard provider delivers a complete set, and a
+consumer MUST replace the snapshot of a provider instance as a whole when that
+provider delivers a new set. Currently, no standard provider sends incremental
+changes, but this may be supported in future versions.
+
+A consumer MUST distinguish an unavailable provider from an empty one:
+
+- When a provider is unreachable, or its delivery cannot be decoded as a whole,
+  the consumer MUST keep the last snapshot it applied from that provider. A
+  stale policy set is never fatal.
+- When a provider delivers a set with no policies, the consumer MUST replace the
+  snapshot with an empty set, which removes every policy from that provider.
+
+When a consumer starts, every snapshot is empty until its provider delivers a
+set. A consumer SHOULD NOT block the startup of its telemetry pipeline on a
+provider. Telemetry that flows before a provider delivers its first set passes
+through unchanged, consistent with [fail-open](#validation-and-error-handling)
+behavior.
+
+### Provider Priority
+
+Each provider instance has a priority. A lower number is a higher priority:
+
+| Provider | Priority                                |
+| -------- | --------------------------------------- |
+| OpAMP    | 1                                       |
+| HTTP     | 2                                       |
+| File     | 3                                       |
+| Custom   | Assigned by configuration. Default `4`. |
+
+When a consumer has more than one instance with the same priority, the instance
+that appears first in the consumer's configuration has the higher priority.
+
+The precedence follows the distance of each provider from the operator. An OpAMP
+server manages the consumer live and can correct a mistake in seconds. An HTTP
+server is centrally managed but polled. A file is deployed with the consumer and
+changes only with a deployment.
+
+### Policy Overlay
+
+A consumer computes its **effective policy set** from the provider snapshots:
+
+1. Collect every policy from every snapshot, together with the priority of the
+   provider instance that supplied it.
+2. For each `Policy.id`, select the policy from the highest-priority provider
+   that supplied that `id`. The selected policy is part of the effective set.
+3. Every other policy with the same `id` is **overridden**. An overridden policy
+   MUST NOT match, keep, drop, sample, or transform any telemetry.
+
+The overlay replaces a whole policy. A consumer MUST NOT merge the fields of two
+policies that share an `id`.
+
+The overlay applies to every policy with a non-empty `id`, whatever its other
+contents:
+
+- A higher-priority policy with `enabled` set to `false` overrides a
+  lower-priority policy with the same `id`. An operator therefore disables a
+  policy that a file supplied by sending the same `id` with `enabled: false`
+  through OpAMP.
+- A higher-priority policy that fails [validation](#compilation-errors)
+  overrides a lower-priority policy with the same `id`. The invalid policy is
+  inert, so the effective set contains no policy for that `id`. A consumer MUST
+  NOT fall back to the lower-priority policy.
+- A policy that cannot be decoded far enough to read its `id` takes part in no
+  overlay.
+
+A consumer SHOULD log each overridden policy, naming the provider that overrode
+it.
+
+A consumer MUST recompute the effective set when any snapshot changes, and MUST
+swap the effective set atomically. No datum may be evaluated against a mix of
+the old and the new set.
+
+The overlay happens before evaluation. The [evaluation model](#evaluation-model)
+then applies to the effective set unchanged; for example, transform operations
+still run in ascending order of `Policy.id`.
+
+### Policy Capabilities
+
+A consumer advertises the policy features it supports with **capability
+identifiers**:
+
+| Identifier                                       | Meaning                                                                 |
+| ------------------------------------------------ | ----------------------------------------------------------------------- |
+| `io.opentelemetry.policies/v1development`        | REQUIRED. The consumer accepts a `PolicySet` from this package version. |
+| `io.opentelemetry.policies.log_filter`           | The consumer supports `LogFilterPolicy`.                                |
+| `io.opentelemetry.policies.log_transform`        | The consumer supports `LogTransformPolicy`.                             |
+| `io.opentelemetry.policies.metric_filter`        | The consumer supports `MetricFilterPolicy`.                             |
+| `io.opentelemetry.policies.span_sampling`        | The consumer supports `SpanSamplingPolicy`.                             |
+| `io.opentelemetry.policies.predicate.regex`      | The consumer supports `Predicate.regex`.                                |
+| `io.opentelemetry.policies.log_redact.regex`     | The consumer supports `LogRedact.regex`.                                |
+| `io.opentelemetry.policies.custom_policy.<name>` | The consumer supports a `custom_policy` whose message name is `<name>`. |
+
+The name of each standard policy type identifier is the name of its field in the
+`Policy.definition` oneof. For a custom policy, `<name>` is the fully qualified
+Protobuf message name, which is the `type_url` of the `custom_policy` after its
+last `/`. For example, a consumer that supports
+`type.googleapis.com/com.example.policy.DumpToS3` advertises
+`io.opentelemetry.policies.custom_policy.com.example.policy.DumpToS3`.
+
+A consumer MUST advertise the base identifier and one identifier for each policy
+type and optional capability it supports. A provider SHOULD NOT send a consumer
+a policy that uses a feature the consumer did not advertise. A consumer MUST
+still validate every policy it receives, because capabilities are advisory, and
+the HTTP and File providers carry none.
+
+### Policy Encoding
+
+Every provider carries a `PolicySet` in one of these encodings:
+
+| Encoding        | Media type               | Description                                                       |
+| --------------- | ------------------------ | ----------------------------------------------------------------- |
+| Binary Protobuf | `application/x-protobuf` | The binary Protobuf serialization of a `PolicySet`.               |
+| Protobuf JSON   | `application/json`       | The canonical Protobuf JSON mapping of a `PolicySet`.             |
+| YAML            | None. File only.         | The [YAML representation](#yaml-representation) of a `PolicySet`. |
+
+The JSON encoding is the
+[canonical Protobuf JSON mapping](https://protobuf.dev/programming-guides/json/),
+the same mapping the [YAML representation](#yaml-representation) uses, so one
+JSON document is valid for every provider. A consumer MUST accept enum values as
+their names and field names in either their original or their lowerCamelCase
+form. This is not the
+[OTLP JSON encoding](../../docs/specification.md#json-protobuf-encoding): a
+consumer MUST NOT ignore an unknown field, an unknown enum value, or an unknown
+`oneof` variant inside a policy, which instead makes the policy invalid as a
+[compilation error](#compilation-errors).
+
+#### Decoding
+
+A consumer decodes a delivery in two levels, with the same rules for every
+provider and every encoding.
+
+**The container.** The container is the `PolicySet` message itself. The
+container fails to decode when the bytes are not well-formed in the stated
+encoding, when the top-level JSON or YAML value is not an object, when its
+`policies` field is not a list, or when the `PolicySet` carries an unknown
+field. A container failure is a failure of the whole delivery. The consumer MUST
+keep the previous snapshot of that provider, as for an unavailable provider.
+
+**Each policy.** A consumer MUST decode each element of `PolicySet.policies`
+independently, so that one malformed policy does not discard the delivery. For
+binary Protobuf, each element is one length-delimited `policies` field. When an
+element fails to decode:
+
+- When the consumer can read the element's `id`, it MUST treat the element as an
+  invalid policy with that `id`. The policy is inert and takes part in the
+  [policy overlay](#policy-overlay).
+- Otherwise, the consumer MUST skip the element as a
+  [parse error](#parse-errors).
+
+Either way, the consumer MUST decode and apply every other policy in the
+delivery.
+
+### OpAMP Provider
+
+An
+[OpAMP](https://github.com/open-telemetry/opamp-spec/blob/main/specification.md)
+server supplies policies through the OpAMP
+[remote configuration](https://github.com/open-telemetry/opamp-spec/blob/main/specification.md#configuration)
+mechanism, which already provides change detection, delivery status, and
+effective-configuration reporting.
+
+#### Capability Negotiation
+
+An OpAMP client that accepts policies:
+
+- MUST set the `AcceptsRemoteConfig` bit in `AgentToServer.capabilities`.
+- SHOULD set the `ReportsRemoteConfig` and `ReportsEffectiveConfig` bits.
+- MUST include every [capability identifier](#policy-capabilities) it supports
+  in `AgentToServer.custom_capabilities.capabilities`.
+
+A server that supplies policies:
+
+- MUST set the `OffersRemoteConfig` bit in `ServerToAgent.capabilities`.
+- MUST set the `AcceptsEffectiveConfig` bit when it reads the effective policy
+  set from `AgentToServer.effective_config`.
+- MUST include `io.opentelemetry.policies/v1development` in
+  `ServerToAgent.custom_capabilities.capabilities`.
+
+A server A server MUST NOT send policies to a client that did not advertise the
+base identifier.
+
+The
+[OpAMP custom capabilities](https://github.com/open-telemetry/opamp-spec/blob/main/specification.md#customcapabilities)
+rules state that a custom capability should name a capability that a
+`CustomMessage` uses. The policy identifiers carry no `CustomMessage`: they
+describe what the remote configuration may contain, so that a server can read a
+client's policy support without another message.
+
+#### Policy Delivery
+
+The server places the policy set in the
+[`AgentConfigMap`](https://github.com/open-telemetry/opamp-spec/blob/main/specification.md#configuration-objects)
+of `ServerToAgent.remote_config.config` under the reserved key
+**`io.opentelemetry.policies/v1development`**:
+
+| `AgentConfigObject` field | Value                                                                         |
+| ------------------------- | ----------------------------------------------------------------------------- |
+| `body`                    | A `PolicySet` in the [encoding](#policy-encoding) that `content_type` states. |
+| `content_type`            | `application/x-protobuf` or `application/json`.                               |
+| `role`                    | Not used by this specification.                                               |
+
+```
+ServerToAgent {
+  remote_config: AgentRemoteConfig {
+    config: AgentConfigMap {
+      config_map: {
+        "io.opentelemetry.policies/v1development": AgentConfigObject {
+          body: <PolicySet>
+          content_type: "application/x-protobuf"
+        }
+        // Other keys belong to the Agent type and are unaffected.
+      }
+    }
+    config_hash: <hash of the whole AgentConfigMap>
+  }
+}
+```
+
+A client MUST support `application/x-protobuf` and SHOULD support
+`application/json`. A server MUST set `content_type`.
+
+The key carries the same version as the base capability identifier, so a client
+can tell which schema the `body` holds while a client and a server migrate
+between versions. A server MUST use only a key whose version the client
+advertised, and MUST NOT send more than one policy key to a client.
+
+`AgentRemoteConfig.config` always carries the complete configuration map, but a
+server omits it when the configuration is unchanged, even when it still sets
+`remote_config` and `config_hash`. The client therefore acts on
+`ServerToAgent.remote_config.config`, not on `remote_config`:
+
+- When `remote_config` or `remote_config.config` is absent, the OpAMP snapshot
+  is unchanged.
+- When `remote_config.config` is present and the map contains the key, the
+  client MUST replace its OpAMP snapshot with the decoded `PolicySet`.
+- When `remote_config.config` is present and the map does not contain the key,
+  the client MUST replace its OpAMP snapshot with an empty set.
+
+A client MAY skip decoding when `config_hash` equals the hash of the
+configuration it last applied.
+
+A client MUST NOT merge the `io.opentelemetry.policies/v1development` object
+with any other key in the map, or with a local configuration file of the Agent.
+The Agent may merge its own configuration keys in any Agent type-specific way,
+but the policy set reaches the policy engine unchanged and joins other providers
+only through the [policy overlay](#policy-overlay).
+
+> [!NOTE] In the future, a PolicySet could be modified to have its own hash of
+> the policies within it. The OpAMP message could then be modified to instead be
+> keyed off of the PolicySet hash, allowing a server to send multiple distinct
+> policy sets. This work is saved for the future.
+
+#### Delivery Status
+
+The client reports
+[`RemoteConfigStatus`](https://github.com/open-telemetry/opamp-spec/blob/main/specification.md#remoteconfigstatus-message)
+for the whole remote configuration:
+
+- `APPLIED` when the client decoded the policy set and swapped in the new
+  effective set, **even when individual policies fail to decode or are
+  invalid**. An invalid policy is inert by design, so it does not fail the
+  configuration.
+- `FAILED` when the [container](#decoding) fails to decode, or its
+  `content_type` is not supported. `error_message` SHOULD explain why. The
+  client keeps its previous OpAMP snapshot.
+
+When the client sets `ReportsEffectiveConfig`, it SHOULD report the effective
+policy set, after the [overlay](#policy-overlay) of every provider, under the
+`io.opentelemetry.policies/v1development` key of
+`AgentToServer.effective_config.config_map`. The OpAMP server can then see the
+policies that HTTP and File providers contribute. A client MAY omit policies
+from other providers when an operator configures it to do so.
+
+Per-policy status reporting, such as the validation errors of one policy, is not
+defined by this document.
+
+#### Identifying a Policy Client
+
+A policy client is not always the Agent that OpAMP manages. A process can run an
+OpAMP client for Agent management and a second, separate OpAMP client that only
+receives policies, or a standalone process can receive policies on behalf of the
+telemetry it handles. Both clients would present the same `service.*`
+identifying attributes, and the server could not tell them apart.
+
+An OpAMP client that exists only to receive policies, and that does not manage
+the Agent's other configuration:
+
+- MUST include the attribute **`otel.policy.client`** with the boolean value
+  `true` in `AgentDescription.identifying_attributes`.
+- MUST otherwise follow the
+  [OpenTelemetry guidelines](https://github.com/open-telemetry/opamp-spec/blob/main/opentelemetry-guidelines.md)
+  for identifying attributes, including `service.name`, `service.namespace`, and
+  `service.instance.id` of the telemetry the client applies policies to.
+- MUST use its own `instance_uid`, distinct from any other OpAMP client in the
+  same process.
+- MUST ignore every key of `remote_config.config` other than
+  `io.opentelemetry.policies/v1development`.
+
+An OpAMP client that manages an Agent and also accepts policies, such as the
+OpAMP extension of a Collector, MUST NOT add `otel.policy.client`. Adding it
+would change the Agent's identity. That client advertises policy support through
+[capability negotiation](#capability-negotiation) alone.
+
+`otel.policy.client` does not appear in the Resource of the client's own
+telemetry, an intentional exception to the OpAMP guidance that identifying
+attributes also appear in that Resource. The attribute distinguishes the
+connection, not the telemetry.
+
+A server MAY use `otel.policy.client` to present policy clients apart from the
+Agents they serve, and SHOULD NOT offer a policy client any configuration other
+than policies.
+
+### HTTP Provider
+
+An HTTP provider serves a `PolicySet` as an HTTP resource. A consumer polls the
+resource with conditional requests, so a static file server, an object store, or
+a CDN can act as a provider.
+
+#### Request
+
+The consumer sends an HTTP `GET` request to the configured URL.
+
+- The consumer MUST send an `Accept` header that lists the
+  [encodings](#policy-encoding) it supports: `application/x-protobuf`,
+  `application/json`, or both.
+- When the consumer holds a snapshot from this provider, it SHOULD send the
+  `ETag` of that snapshot's response in an `If-None-Match` header.
+- The consumer MAY send `Accept-Encoding: gzip`.
+
+#### Response
+
+- `200 OK`: the body is a complete `PolicySet` in the encoding that the
+  `Content-Type` header states. The consumer MUST replace its HTTP snapshot with
+  it, even when it contains no policies. A server SHOULD send an `ETag`.
+- `304 Not Modified`: the set is unchanged. The consumer MUST keep its HTTP
+  snapshot.
+
+A consumer MUST support at least one of `application/x-protobuf` and
+`application/json`, and MAY support both, so a consumer that only handles JSON
+needs no binary Protobuf dependency. A server SHOULD serve both encodings. A
+response in an encoding that the consumer does not support is a failure.
+
+The HTTP provider is a plain HTTP resource, not an
+[OTLP/HTTP](../../docs/specification.md#otlphttp) endpoint. It uses `GET`, and
+the OTLP/HTTP rules for request bodies, response status bodies, and retries do
+not apply.
+
+The consumer sends the next request after its configured poll interval. A
+default poll interval of 60 seconds is RECOMMENDED. When a response carries a
+`Cache-Control: max-age` directive, the consumer MAY wait that long instead, but
+MUST NOT poll more often than a minimum interval it enforces.
+
+#### Failures
+
+Any other response, any connection error, and a response whose
+[container](#decoding) fails to decode is a failure. A failure leaves the HTTP
+snapshot unchanged.
+
+A consumer MUST NOT stop polling because of a failure, whatever the status code.
+A `404 Not Found` before a file is published, or a `401 Unauthorized` before a
+credential rotates, is as transient for a policy provider as a
+`503 Service Unavailable`. After a failure the consumer:
+
+- SHOULD retry with exponential backoff and jitter, starting from a short delay
+  such as 1 second, and MUST NOT wait longer than the poll interval between
+  attempts.
+- SHOULD wait at least as long as a `Retry-After` header states on a
+  `429 Too Many Requests` or `503 Service Unavailable` response.
+- SHOULD log the failure, and SHOULD NOT log a repeated identical failure on
+  every attempt.
+
+After the next success, the consumer returns to the poll interval.
+
+### File Provider
+
+A file provider reads a `PolicySet` from a local file. Every read is a complete
+snapshot.
+
+#### Format
+
+The file contains one `PolicySet`, in one of these encodings:
+
+| Encoding        | Extension       | Requirement |
+| --------------- | --------------- | ----------- |
+| YAML            | `.yaml`, `.yml` | SHOULD      |
+| Protobuf JSON   | `.json`         | MUST        |
+| Binary Protobuf | `.binpb`        | MAY         |
+
+The consumer selects the encoding from the configuration, or otherwise from the
+file extension. YAML follows the [YAML representation](#yaml-representation):
+
+```yaml
+policies:
+  - id: drop-checkout-debug-logs
+    log_filter:
+      matches:
+        - target: { record_field: LOG_RECORD_FIELD_SEVERITY_TEXT }
+          predicate: { equals: { string_value: DEBUG } }
+      action: ACTION_DROP
+  - id: sample-database-spans
+    span_sampling:
+      matches:
+        - target: { span_attribute: { path: ["db.system.name"] } }
+          predicate: { exists: {} }
+      sampling: { percentage: 5.0 }
+```
+
+The consumer decodes the file according to the [decoding](#decoding) rules, so
+one malformed policy does not discard the file.
+
+#### Loading and Reloading
+
+The consumer reads the file when it starts. When the file is missing, or its
+[container](#decoding) fails to decode at startup, the consumer MUST log an
+error and continue with an empty file snapshot.
+
+The consumer MAY watch the file and read it again when it changes. When a
+changed file cannot be read, or its container fails to decode, the consumer MUST
+keep the previous file snapshot and SHOULD log an error. A consumer that watches
+a file SHOULD debounce change notifications, and a process that writes the file
+SHOULD replace it atomically, for example by renaming a temporary file.
+
+### Provider Configuration
+
+The configuration schema for providers follows the conventions in
+[OpenTelemetry Declarative Configuration](https://opentelemetry.io/docs/specs/otel/configuration/data-model/)
+and is outside the scope of this document. This example is informative:
+
+```yaml
+policy:
+  providers:
+    - opamp: {} # Uses the process's OpAMP client configuration.
+    - http:
+        endpoint: https://policies.example.com/v1/policies
+        poll_interval: 60s
+    - file:
+        path: /etc/otel/policies.yaml
+        watch: true
+```
+
+The list order breaks ties only between instances of the same priority. It does
+not override the [provider priority](#provider-priority).
+
 ## Conformance
 
 A consumer conforms to this specification when it:
@@ -1039,6 +1542,9 @@ A consumer conforms to this specification when it:
 7. Validates a policy per the [compilation error](#compilation-errors) rules,
    keeps an invalid policy inert, and does not abort a valid policy in the same
    batch.
+8. Combines the sets of its configured [policy providers](#policy-providers)
+   with the [policy overlay](#policy-overlay), and follows the rules of each
+   standard provider it supports.
 
 A consumer MAY support a subset of the standard policy types defined in this
 document, and MAY also support additional custom or experimental policy types
@@ -1089,8 +1595,8 @@ demands on that engine.
 | `Predicate.regex` | One boolean answer: does the pattern match anywhere in the value.                                        |
 | `LogRedact.regex` | The range of every non-overlapping match, plus each capture group that the `replacement` template reads. |
 
-A high-throughput consumer (such as a Collector) with a large policy set may scan
-one value against many patterns. A multiple-pattern engine, such as
+A high-throughput consumer (such as a Collector) with a large policy set may
+scan one value against many patterns. A multiple-pattern engine, such as
 [Hyperscan](https://intel.github.io/hyperscan/dev-reference/), answers every
 `Predicate.regex` in one pass over the value, where a single-pattern engine
 needs one pass per pattern. That is a sound optimization, within these limits:
@@ -1145,9 +1651,9 @@ list and one action.
 record that needs both a filter rule and a transform rule now needs two
 policies, and the matcher list is duplicated between them. In exchange, each
 policy stays small, its validity is decidable on its own, a new standard intent
-lands as a new `oneof` variant (in the `10..99` range) rather than as a new
-mode inside an existing type, and implementations can experiment with or ship
-custom policy types via `custom_policy` without forking the envelope schema or
+lands as a new `oneof` variant (in the `10..99` range) rather than as a new mode
+inside an existing type, and implementations can experiment with or ship custom
+policy types via `custom_policy` without forking the envelope schema or
 sacrificing conformance.
 
 ### The `Policy` envelope is mandatory
@@ -1233,12 +1739,12 @@ predicate against their canonical uppercase name.
 
 **Tradeoff.** `descriptor_field: TYPE` with
 `equals: { string_value: "HISTOGRAM" }` is longer to write than
-`metric_type: HISTOGRAM`, and it trades an enum for a string, so a
-typo is caught at evaluation time rather than at compile time. In exchange the
-predicate set stays universal, a matcher never needs a dummy predicate, and one
-matcher can span several values with `glob: "*HISTOGRAM"`. Placing the
-expected value in the target also makes `negate` and the comparison predicates
-meaningless for those fields, which the chosen form avoids.
+`metric_type: HISTOGRAM`, and it trades an enum for a string, so a typo is
+caught at evaluation time rather than at compile time. In exchange the predicate
+set stays universal, a matcher never needs a dummy predicate, and one matcher
+can span several values with `glob: "*HISTOGRAM"`. Placing the expected value in
+the target also makes `negate` and the comparison predicates meaningless for
+those fields, which the chosen form avoids.
 
 ### `exists` is `google.protobuf.Empty`
 
@@ -1308,8 +1814,8 @@ author never has to know whether a given field is bytes or a string.
 
 ### `contains` is typed and covers arrays
 
-**Decision.** `contains` takes a `ScalarValue`. It tests array membership, string
-substring, and bytes subsequence, according to the type of the target.
+**Decision.** `contains` takes a `ScalarValue`. It tests array membership,
+string substring, and bytes subsequence, according to the type of the target.
 
 **Tradeoff.** One name now carries three meanings, which a reader must learn. In
 exchange a policy can match an element of an array attribute, which no
@@ -1393,40 +1899,93 @@ transform policy, and statically impossible `LogAdd`/`LogRedact` configurations
 surface immediately as compilation errors instead of silently doing nothing at
 runtime.
 
-### The transport is out of scope
+### The schema is independent of its providers
 
-**Decision.** This document defines the policy schema and its evaluation
-semantics. It does not define how a consumer receives a policy set or how it
-reports the results.
+**Decision.** The policy schema and its evaluation semantics do not depend on
+how a consumer receives a policy set. [Policy providers](#policy-providers) are
+bindings on top of the schema: every provider carries the same `PolicySet`, and
+providers combine only through the id-based [overlay](#policy-overlay).
 
-**Tradeoff.** A conformant consumer still needs a transport binding. Binding the
-schema to one transport, whether xDS, OpAMP, or a dedicated sync protocol, would
-have blocked the others. The schema is transport-agnostic, so each binding can
-land on its own.
-<!-- TODO: Link to the policy specification in opentelemetry-specification once it exists. -->
+**Tradeoff.** Binding the schema to one transport, whether xDS, OpAMP, or a
+dedicated sync protocol, would have blocked the others. Keeping the bindings
+separate means a new provider can land without a schema change.
+
+### Providers reuse existing protocols
+
+**Decision.** The OpAMP provider uses OpAMP remote configuration and custom
+capabilities, and the HTTP provider uses HTTP conditional requests. This
+document defines no provider-specific Protobuf messages.
+
+**Tradeoff.** A dedicated sync protocol could carry client identity,
+capabilities, and per-policy status in one exchange. OpAMP already carries
+identity, capabilities, delivery status, and effective state, so a second
+protocol would duplicate it. The HTTP provider therefore stays a plain resource
+that any static server can host, and a consumer that needs a management channel
+uses OpAMP.
+
+### Providers override by whole policy, not by field
+
+**Decision.** When two providers supply the same `Policy.id`, the policy from
+the higher-priority provider replaces the other entirely, even when it is
+disabled or invalid.
+
+**Tradeoff.** A field-level merge would let an operator patch one field of a
+file policy from OpAMP, but it would create policies that no provider ever sent
+and that no operator reviewed. Falling back to the lower-priority policy when
+the higher-priority one is invalid would make the effective set depend on
+validation results in a way that is hard to predict. Whole-policy replacement
+keeps the effective set explainable: every effective policy is exactly one
+policy that one provider sent, and `enabled: false` is a reliable kill switch.
+
+### Policies ride OpAMP remote configuration
+
+**Decision.** The OpAMP provider carries the policy set as a reserved key of the
+remote configuration map.
+
+**Tradeoff.** A `CustomMessage` would keep policies apart from the Agent's
+configuration, but it would need its own hash, acknowledgement, and
+effective-state rules that remote configuration already provides. The cost is
+that an Agent whose configuration is also managed remotely receives its whole
+configuration map whenever a policy changes, and that a policy-only client must
+set `AcceptsRemoteConfig`.
+
+### A policy client has its own OpAMP identity
+
+**Decision.** A dedicated policy OpAMP client adds `otel.policy.client` to its
+identifying attributes.
+
+**Tradeoff.** The OpAMP guidelines expect identifying attributes to match the
+Resource of the Agent's own telemetry, and `otel.policy.client` does not.
+Without it, a policy client and an Agent management client in the same process
+present the same identity, and a server cannot tell them apart. A client that
+manages the Agent does not add the attribute, so adopting policies never changes
+an existing Agent's identity.
 
 ## Deferred Features
 
 These features are understood and intentionally absent. None requires a breaking
 change to the types defined here.
 
-| Feature                      | How it returns                                                                                  |
-| ---------------------------- | ----------------------------------------------------------------------------------------------- |
-| Deterministic span filtering | A `SpanFilterPolicy` with an `Action` and post-completion span fields (status, events, links).  |
-| Tail-based trace sampling    | A `TraceSamplingPolicy` operating on a trace.                                                   |
-| Log percentage sampling      | A `LogSamplingPolicy` with a sampling configuration.                                            |
-| Log rate limiting            | A rate configuration on `LogSamplingPolicy`.                                                    |
-| Consistent sampling key      | A selector field on `LogSamplingPolicy`.                                                        |
-| Metric rate adjustment       | A `MetricRatePolicy`, reusing `MetricMatcher`.                                                  |
-| Resource transformation      | A `ResourceTransformPolicy` with optional signal selection.                                     |
-| Metric transformation        | A `MetricTransformPolicy`, reusing `MetricFieldSelector`.                                       |
-| Span transformation          | A `SpanTransformPolicy`, reusing `SpanFieldSelector`.                                           |
-| Span link matching           | A `link_trace_id` variant on `SpanFieldSelector`.                                               |
-| Metric value thresholds      | A data point value target on `MetricFieldSelector`.                                             |
-| Boolean expression trees     | Out of scope. Write several policies for OR semantics.                                          |
-| Self-observability metrics   | Metric and attribute definitions in `semantic-conventions`.                                     |
-| Transport binding            | A separate document per transport.                                                              |
-| Policy provenance timestamps | Control plane metadata, outside the policy schema.                                              |
+| Feature                      | How it returns                                                                                 |
+| ---------------------------- | ---------------------------------------------------------------------------------------------- |
+| Deterministic span filtering | A `SpanFilterPolicy` with an `Action` and post-completion span fields (status, events, links). |
+| Tail-based trace sampling    | A `TraceSamplingPolicy` operating on a trace.                                                  |
+| Log percentage sampling      | A `LogSamplingPolicy` with a sampling configuration.                                           |
+| Log rate limiting            | A rate configuration on `LogSamplingPolicy`.                                                   |
+| Consistent sampling key      | A selector field on `LogSamplingPolicy`.                                                       |
+| Metric rate adjustment       | A `MetricRatePolicy`, reusing `MetricMatcher`.                                                 |
+| Resource transformation      | A `ResourceTransformPolicy` with optional signal selection.                                    |
+| Metric transformation        | A `MetricTransformPolicy`, reusing `MetricFieldSelector`.                                      |
+| Span transformation          | A `SpanTransformPolicy`, reusing `SpanFieldSelector`.                                          |
+| Span link matching           | A `link_trace_id` variant on `SpanFieldSelector`.                                              |
+| Metric value thresholds      | A data point value target on `MetricFieldSelector`.                                            |
+| Boolean expression trees     | Out of scope. Write several policies for OR semantics.                                         |
+| Self-observability metrics   | Metric and attribute definitions in `semantic-conventions`.                                    |
+| Per-policy provider status   | A status message for OpAMP and HTTP, after the OpAMP binding settles.                          |
+| HTTP capability negotiation  | Client metadata on the HTTP provider request.                                                  |
+| gRPC provider                | A gRPC service that returns a `PolicySet`.                                                     |
+| Incremental provider updates | An add/remove-by-id update, together with a full resync request.                               |
+| Policy provenance timestamps | Control plane metadata, outside the policy schema.                                             |
 
 ## References
 
@@ -1434,7 +1993,11 @@ change to the types defined here.
 - [OpenTelemetry Log Data Model](https://opentelemetry.io/docs/specs/otel/logs/data-model/)
 - [OpenTelemetry Probability Sampling](https://opentelemetry.io/docs/specs/otel/trace/tracestate-probability-sampling/)
 - [OpenTelemetry Tracestate Handling](https://opentelemetry.io/docs/specs/otel/trace/tracestate-handling/)
+- [OpAMP Specification](https://github.com/open-telemetry/opamp-spec/blob/main/specification.md)
+- [OpAMP OpenTelemetry Guidelines](https://github.com/open-telemetry/opamp-spec/blob/main/opentelemetry-guidelines.md)
+- [OpenTelemetry Declarative Configuration](https://opentelemetry.io/docs/specs/otel/configuration/data-model/)
 - [OTEP 4738: Telemetry Policy](https://github.com/open-telemetry/opentelemetry-specification/blob/main/oteps/4738-telemetry-policy.md)
 - [RE2 Regular Expression Syntax](https://github.com/google/re2/wiki/Syntax)
 - [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119)
+- [RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110)
 - [W3C Trace Context](https://www.w3.org/TR/trace-context/)
